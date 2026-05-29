@@ -1,0 +1,42 @@
+[project]
+name = "mcp-tool-collection"
+version = "0.1.0"
+description = "Python MCP tool collection: remote board control + personal knowledge base"
+requires-python = ">=3.10"
+dependencies = [
+    "fastmcp>=3.0.0",
+    "pyserial",
+    "paramiko",
+    "telnetlib3",
+    "hnswlib",
+    "numpy",
+    "sentence-transformers",
+    "python-docx",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "pytest-asyncio",
+    "pytest-cov",
+]
+
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.package-dir]
+"" = "src"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+mcp_tools = ["py.typed"]
+
+[project.scripts]
+mcp-tools = "mcp_tools.server:main"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

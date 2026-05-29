@@ -1,0 +1,9 @@
+{
+  "port": 3456,
+  "knowledge_base_dir": "./kb",
+  "plugin_scan_path": "./extensions/",
+  "embedding": {
+    "provider": "local",
+    "model": "all-MiniLM-L6-v2"
+  }
+}

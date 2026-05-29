@@ -1,0 +1,116 @@
+{
+  "version": "1.0.0",
+  "lastScanned": 1780044222250,
+  "projectRoot": "/home/ubuntu-file/ica-mcp-server",
+  "techStack": {
+    "languages": [
+      {
+        "name": "Python",
+        "version": null,
+        "confidence": "high",
+        "markers": [
+          "pyproject.toml"
+        ]
+      }
+    ],
+    "frameworks": [
+      {
+        "name": "pytest",
+        "version": null,
+        "category": "testing"
+      }
+    ],
+    "packageManager": null,
+    "runtime": null
+  },
+  "build": {
+    "buildCommand": null,
+    "testCommand": "pytest",
+    "lintCommand": "ruff check",
+    "devCommand": null,
+    "scripts": {}
+  },
+  "conventions": {
+    "namingStyle": null,
+    "importStyle": null,
+    "testPattern": null,
+    "fileOrganization": null
+  },
+  "structure": {
+    "isMonorepo": false,
+    "workspaces": [],
+    "mainDirectories": [
+      "src",
+      "tests"
+    ],
+    "gitBranches": null
+  },
+  "customNotes": [],
+  "directoryMap": {
+    "UNKNOWN.egg-info": {
+      "path": "UNKNOWN.egg-info",
+      "purpose": null,
+      "fileCount": 4,
+      "lastAccessed": 1780044222241,
+      "keyFiles": [
+        "PKG-INFO",
+        "SOURCES.txt",
+        "dependency_links.txt",
+        "top_level.txt"
+      ]
+    },
+    "config": {
+      "path": "config",
+      "purpose": "Configuration files",
+      "fileCount": 1,
+      "lastAccessed": 1780044222244,
+      "keyFiles": [
+        "mcp-server.config.json"
+      ]
+    },
+    "extensions": {
+      "path": "extensions",
+      "purpose": null,
+      "fileCount": 1,
+      "lastAccessed": 1780044222244,
+      "keyFiles": [
+        "__init__.py"
+      ]
+    },
+    "prototype": {
+      "path": "prototype",
+      "purpose": null,
+      "fileCount": 0,
+      "lastAccessed": 1780044222245,
+      "keyFiles": []
+    },
+    "py.typed": {
+      "path": "py.typed",
+      "purpose": null,
+      "fileCount": 0,
+      "lastAccessed": 1780044222246,
+      "keyFiles": []
+    },
+    "src": {
+      "path": "src",
+      "purpose": "Source code",
+      "fileCount": 0,
+      "lastAccessed": 1780044222246,
+      "keyFiles": []
+    },
+    "tests": {
+      "path": "tests",
+      "purpose": "Test files",
+      "fileCount": 4,
+      "lastAccessed": 1780044222247,
+      "keyFiles": [
+        "__init__.py",
+        "test_config.py",
+        "test_plugin.py",
+        "test_shared.py"
+      ]
+    }
+  },
+  "hotPaths": [],
+  "userDirectives": []
+}
