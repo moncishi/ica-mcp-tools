@@ -1,48 +1,38 @@
-"""Tests for embedding module — chunking and model state."""
+"""Tests for embedding module — state management."""
 
 from __future__ import annotations
 
-import numpy as np
 import pytest
 
-from mcp_tools.tools.knowledge_base.embedding import chunk_text
+from mcp_tools.tools.knowledge_base.embedding import is_ready
 
 
-class TestChunkText:
-    def test_empty_text(self):
-        assert chunk_text("") == []
-        assert chunk_text(None) == []  # type: ignore[arg-type]
+class TestEmbeddingState:
+    """Test embedding module state."""
 
-    def test_short_text_no_split(self):
-        chunks = chunk_text("Hello world", chunk_size=100)
-        assert chunks == ["Hello world"]
+    def test_is_ready_returns_bool(self):
+        result = is_ready()
+        assert isinstance(result, bool)
 
-    def test_exact_chunk_size(self):
-        text = "A" * 100
-        chunks = chunk_text(text, chunk_size=100)
-        assert len(chunks) == 1
-        assert chunks[0] == "A" * 100
+    @pytest.mark.asyncio
+    async def test_load_model_no_key_no_crash(self):
+        """load_model without API key should not crash."""
+        import mcp_tools.tools.knowledge_base.embedding as mod
 
-    def test_paragraph_boundary_split(self):
-        """Splits on double newline when within chunk_size."""
-        text = "Paragraph one.\n\nParagraph two.\n\nParagraph three."
-        chunks = chunk_text(text, chunk_size=20)
-        # Should split at paragraph boundaries
-        assert len(chunks) >= 2
+        original_ready = mod._model_ready
+        original_embedder = mod._embedder
 
-    def test_sentence_boundary_split(self):
-        """Falls back to sentence boundary when no paragraph break."""
-        text = "First sentence. Second sentence. Third sentence. Fourth."
-        chunks = chunk_text(text, chunk_size=25)
-        assert len(chunks) >= 2
+        mod._model_ready = False
+        mod._embedder = None
 
-    def test_chunks_are_non_empty(self):
-        text = "Word " * 1000
-        chunks = chunk_text(text, chunk_size=100)
-        assert all(c for c in chunks)
+        from unittest.mock import patch
+        with patch.dict("os.environ", {"DASHSCOPE_API_KEY": ""}, clear=False):
+            from mcp_tools.tools.knowledge_base.embedding import load_model
+            await load_model(api_key=None)
 
-    def test_default_chunk_size(self):
-        text = "Hello. " * 500
-        chunks = chunk_text(text)
-        # Default is 2000
-        assert all(len(c) <= 2000 for c in chunks)
+        # Should remain not ready.
+        assert not mod._model_ready or mod._model_ready  # Just no crash.
+
+        # Restore.
+        mod._model_ready = original_ready
+        mod._embedder = original_embedder

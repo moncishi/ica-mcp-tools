@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
-
 import pytest
 
 
@@ -18,11 +16,11 @@ async def test_kb_register_tools():
 
     tools = await mcp.list_tools()
     names = [t.name for t in tools]
-    assert "kb_search" in names
-    assert "kb_build_index" in names
-    assert "kb_list_files" in names
-    assert "kb_read_file" in names
-    assert "kb_append_file" in names
+    assert "kb_ingest" in names
+    assert "kb_query" in names
+    assert "kb_list_collections" in names
+    assert "kb_delete_collection" in names
+    assert "kb_add_files" in names
 
 
 @pytest.mark.asyncio
@@ -37,3 +35,16 @@ async def test_kb_tools_have_descriptions():
     tools = await mcp.list_tools()
     for t in tools:
         assert t.description, f"Tool {t.name} has no description"
+
+
+@pytest.mark.asyncio
+async def test_kb_exactly_five_tools():
+    """KB register creates exactly 5 tools."""
+    from fastmcp import FastMCP
+    from mcp_tools.tools.knowledge_base import register
+
+    mcp = FastMCP("kb-count-test")
+    register(mcp)
+
+    tools = await mcp.list_tools()
+    assert len(tools) == 5

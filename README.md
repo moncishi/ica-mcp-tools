@@ -31,7 +31,9 @@ Create `config/mcp-server.config.json` (optional — all fields have defaults):
   "plugin_scan_path": "./extensions/",
   "embedding": {
     "provider": "local",
-    "model": "all-MiniLM-L6-v2"
+    "model": "all-MiniLM-L6-v2",
+    "cache_dir": "C:/huggingface/cache",
+    "local_files_only": true
   }
 }
 ```

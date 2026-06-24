@@ -2,14 +2,14 @@
 
 Startup sequence:
   1. Load configuration.
-  2. Start background embedding-model load.
-  3. Register built-in tool sets (remote board + knowledge base).
-  4. Discover user plugins.
-  5. Run the server.
+  2. Load embedding model (blocking).
+  3. Auto-ingest configured directories (blocking).
+  4. Register built-in tool sets.
+  5. Discover user plugins.
+  6. Start accepting MCP connections.
 
 Shutdown:
   - Disconnect all board connections.
-  - Close the vector store.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ def create_app(config: AppConfig | None = None) -> FastMCP:
         config = load_config()
 
     app = FastMCP(
-        "mcp-tool-collection",
+        "ica-mcp-tools",
         lifespan=lifespan_factory(config),
     )
 
@@ -46,27 +46,31 @@ def lifespan_factory(config: AppConfig):
 
     @asynccontextmanager
     async def lifespan(app: FastMCP) -> AsyncIterator[dict]:
-        # ---- startup ----
-        logger.info(
-            "Starting MCP tool collection on port %d …", config.port
-        )
+        # ---- startup (blocking, before accepting connections) ----
+        logger.info("Starting MCP tool collection on port %d …", config.port)
 
-        # Background embedding model load.
-        embedding_task = asyncio.create_task(
-            _load_embedding_model(config)
-        )
+        # Step 0: Set vectorstore path (before any KB operations).
+        kb_tools.set_persist_dir(config.vectorstore_dir)
 
-        # Register built-in tool sets.
+        # Step 1: Load embedding model.
+        await _load_embedding_model(config)
+
+        # Step 2: Auto-ingest configured directories.
+        if config.auto_ingest_dirs:
+            await _auto_ingest(config)
+            logger.info("Auto-ingest complete. Starting MCP server.")
+
+        # Step 3: Register built-in tool sets.
         rb_tools.register(app)
         kb_tools.register(app)
 
-        # Discover user plugins.
+        # Step 4: Discover user plugins.
         _discover_plugins(app, config)
 
         # Allow shutdown notification via the state dict.
         shutdown_event = asyncio.Event()
 
-        yield {"shutdown_event": shutdown_event, "embedding_task": embedding_task}
+        yield {"shutdown_event": shutdown_event}
 
         # ---- shutdown ----
         logger.info("Shutting down …")
@@ -81,13 +85,29 @@ def lifespan_factory(config: AppConfig):
 
 
 async def _load_embedding_model(config: AppConfig) -> None:
-    """Load the embedding model in the background."""
+    """Load the embedding model (blocking until ready)."""
     try:
         from mcp_tools.tools.knowledge_base.embedding import load_model
 
-        await load_model(model_name=config.embedding.model)
+        await load_model(
+            api_key=config.embedding.api_key,
+            model=config.embedding.model,
+        )
     except Exception:
         logger.warning("Embedding model load failed — KB tools will return errors.")
+
+
+async def _auto_ingest(config: AppConfig) -> None:
+    """Ingest all directories listed in auto_ingest_dirs."""
+    from mcp_tools.tools.knowledge_base import _do_ingest
+
+    for dir_path in config.auto_ingest_dirs:
+        logger.info("Auto-ingesting: %s", dir_path)
+        try:
+            result = await _do_ingest(dir_path, collection="auto", file_types=None)
+            logger.info("Auto-ingest result: %s", result)
+        except Exception:
+            logger.exception("Auto-ingest failed for %s", dir_path)
 
 
 def _discover_plugins(app: FastMCP, config: AppConfig) -> None:

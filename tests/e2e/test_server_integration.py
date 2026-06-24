@@ -33,8 +33,8 @@ async def test_server_create_and_list_tools():
     tool_names = [t.name for t in tools]
     assert "board_connect" in tool_names
     assert "board_execute" in tool_names
-    assert "kb_search" in tool_names
-    assert "kb_build_index" in tool_names
+    assert "kb_ingest" in tool_names
+    assert "kb_query" in tool_names
 
 
 @pytest.mark.asyncio

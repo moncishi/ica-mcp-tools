@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -13,102 +13,86 @@ def kb_dir(tmp_path):
     """Create a KB directory with sample files."""
     d = tmp_path / "kb"
     d.mkdir()
-    (d / "doc1.md").write_text("# Document 1\n\nHello world.")
-    (d / "doc2.txt").write_text("Plain text content.")
-    sub = d / "subdir"
-    sub.mkdir()
-    (sub / "nested.md").write_text("# Nested\n\nContent.")
+    (d / "doc1.md").write_text("# Document 1\n\nHello world.", encoding="utf-8")
+    (d / "doc2.txt").write_text("Plain text content.", encoding="utf-8")
     return d
 
 
-def _make_app(base_dir: str):
-    """Create a fresh FastMCP with KB tools and configured base_dir."""
+def _make_app(persist_dir: str | None = None):
+    """Create a fresh FastMCP with KB tools."""
     from fastmcp import FastMCP
-    from mcp_tools.tools.knowledge_base import register, set_base_dir
+    from mcp_tools.tools.knowledge_base import register, set_persist_dir
 
     mcp = FastMCP("kb-test")
     register(mcp)
-    set_base_dir(base_dir)
+    if persist_dir:
+        set_persist_dir(persist_dir)
     return mcp
 
 
 @pytest.mark.asyncio
-async def test_kb_list_files(kb_dir):
-    """kb_list_files returns a file tree."""
-    app = _make_app(str(kb_dir))
-    result = await app.call_tool("kb_list_files", {"directory": "."})
-    assert len(result.content) > 0
-
-
-@pytest.mark.asyncio
-async def test_kb_read_file(kb_dir):
-    """kb_read_file returns file contents."""
-    app = _make_app(str(kb_dir))
-    result = await app.call_tool("kb_read_file", {"path": "doc1.md"})
-    assert result.content
-    text = result.content[0].text
-    assert "Document 1" in text
-
-
-@pytest.mark.asyncio
-async def test_kb_read_file_traversal(kb_dir):
-    """kb_read_file with path traversal returns ToolError."""
+async def test_kb_ingest_no_api_key(kb_dir, tmp_path):
+    """kb_ingest returns ToolError when embedding model not ready."""
     from fastmcp.exceptions import ToolError
 
-    app = _make_app(str(kb_dir))
-    with pytest.raises(ToolError, match="traversal"):
-        await app.call_tool("kb_read_file", {"path": "../../../etc/passwd"})
-
-
-@pytest.mark.asyncio
-async def test_kb_read_file_not_found(kb_dir):
-    """kb_read_file for missing file returns ToolError."""
-    from fastmcp.exceptions import ToolError
-
-    app = _make_app(str(kb_dir))
-    with pytest.raises(ToolError, match="not found"):
-        await app.call_tool("kb_read_file", {"path": "nonexistent.md"})
-
-
-@pytest.mark.asyncio
-async def test_kb_append_file(kb_dir):
-    """kb_append_file appends content to a file."""
-    app = _make_app(str(kb_dir))
-    result = await app.call_tool(
-        "kb_append_file",
-        {"path": "append_test.txt", "content": "new content"},
-    )
-    assert result.content
-    text = result.content[0].text
-    assert "Appended" in text
-
-    # Verify file was created
-    assert (kb_dir / "append_test.txt").exists()
-    assert (kb_dir / "append_test.txt").read_text() == "new content"
-
-
-@pytest.mark.asyncio
-async def test_kb_append_file_traversal(kb_dir):
-    """kb_append_file with path traversal returns ToolError."""
-    from fastmcp.exceptions import ToolError
-
-    app = _make_app(str(kb_dir))
-    with pytest.raises(ToolError, match="traversal"):
-        await app.call_tool(
-            "kb_append_file",
-            {"path": "../../../etc/evil", "content": "bad"},
-        )
-
-
-@pytest.mark.asyncio
-async def test_kb_search_no_index(kb_dir):
-    """kb_search returns no-results message when index is empty."""
-    app = _make_app(str(kb_dir))
+    app = _make_app(str(tmp_path / "chroma"))
 
     with patch(
-        "mcp_tools.tools.knowledge_base.search.is_ready",
-        return_value=True,
+        "mcp_tools.tools.knowledge_base.is_ready", return_value=False
     ):
-        result = await app.call_tool("kb_search", {"query": "test", "top_k": 3})
+        with pytest.raises(ToolError, match="not ready"):
+            await app.call_tool(
+                "kb_ingest", {"path": str(kb_dir), "collection": "test"}
+            )
+
+
+@pytest.mark.asyncio
+async def test_kb_query_no_api_key(tmp_path):
+    """kb_query returns ToolError when embedding model not ready."""
+    from fastmcp.exceptions import ToolError
+
+    app = _make_app(str(tmp_path / "chroma"))
+
+    with patch(
+        "mcp_tools.tools.knowledge_base.is_ready", return_value=False
+    ):
+        with pytest.raises(ToolError, match="not ready"):
+            await app.call_tool(
+                "kb_query", {"question": "test", "collection": "test"}
+            )
+
+
+@pytest.mark.asyncio
+async def test_kb_list_collections_empty(tmp_path):
+    """kb_list_collections returns message when no collections exist."""
+    app = _make_app(str(tmp_path / "chroma"))
+    result = await app.call_tool("kb_list_collections", {})
     text = result.content[0].text
-    assert "No results" in text or "Build the index" in text
+    assert "No collections" in text
+
+
+@pytest.mark.asyncio
+async def test_kb_delete_nonexistent(tmp_path):
+    """kb_delete_collection for missing collection returns not found."""
+    app = _make_app(str(tmp_path / "chroma"))
+    result = await app.call_tool(
+        "kb_delete_collection", {"collection": "nonexistent"}
+    )
+    text = result.content[0].text
+    assert "not found" in text
+
+
+@pytest.mark.asyncio
+async def test_kb_ingest_path_not_found(tmp_path):
+    """kb_ingest with nonexistent path returns ToolError."""
+    from fastmcp.exceptions import ToolError
+
+    app = _make_app(str(tmp_path / "chroma"))
+
+    with patch(
+        "mcp_tools.tools.knowledge_base.is_ready", return_value=True
+    ):
+        with pytest.raises(ToolError, match="not found"):
+            await app.call_tool(
+                "kb_ingest", {"path": "/nonexistent/path", "collection": "test"}
+            )

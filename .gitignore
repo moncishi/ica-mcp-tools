@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+dist/
+build/
+*.egg
+.pytest_cache/
+.coverage
+coverage/
+htmlcov/
+
+# Virtual environment
+.venv/
+venv/
+env/
+winvenv/
+.winvenv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Project specific
+hf-cache/
+chromadb_data/
+*.sqlite3
+
+# Config with secrets - keep template, ignore actual
+config/mcp-server.config.json
+
+# OMC
+.omc/state/
+.omc/logs/
+.omc/research/

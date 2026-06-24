@@ -20,6 +20,16 @@ from mcp_tools.tools.remote_board.protocol import (
 logger = logging.getLogger(__name__)
 
 
+def _expand_escapes(s: str) -> str:
+    """Decode ``\\xNN`` escape sequences into actual control characters.
+
+    Example: ``"\\x03"`` (4 chars) → ``"\\x03"`` (1 char, Ctrl+C).
+    Only ``\\x`` hex escapes are expanded; other backslash sequences are kept
+    as-is so paths like ``C:\\Users`` are not corrupted.
+    """
+    return re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), s)
+
+
 class SerialConnection(ProtocolConnection):
     """Serial-port connection via pyserial."""
 
@@ -73,8 +83,9 @@ class SerialConnection(ProtocolConnection):
         # Flush input buffer.
         ser.reset_input_buffer()
 
-        # Send the command.
-        ser.write((command + "\n").encode("utf-8"))
+        # Send the command (expand \\xNN escapes for control chars).
+        payload = (_expand_escapes(command) + "\n").encode("utf-8")
+        ser.write(payload)
 
         # Read until prompt matched or timeout.
         data = ""
@@ -85,8 +96,8 @@ class SerialConnection(ProtocolConnection):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            # Non-blocking read up to 4096 bytes.
             try:
+                ser.timeout = min(remaining, timeout)
                 chunk = ser.read(int(remaining * ser.baudrate / 10) or 1)
             except serial.SerialException:
                 break

@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "lastScanned": 1780044222250,
+  "lastScanned": 1782282838662,
   "projectRoot": "/home/ubuntu-file/ica-mcp-server",
   "techStack": {
     "languages": [
@@ -25,7 +25,7 @@
   },
   "build": {
     "buildCommand": null,
-    "testCommand": "pytest",
+    "testCommand": ".venv/bin/python -m pytest tests/knowledge_base/test_integration.py tests/knowledge_base/test_startup_flow.py -v --tb=short 2>&1",
     "lintCommand": "ruff check",
     "devCommand": null,
     "scripts": {}
@@ -51,7 +51,7 @@
       "path": "UNKNOWN.egg-info",
       "purpose": null,
       "fileCount": 4,
-      "lastAccessed": 1780044222241,
+      "lastAccessed": 1782282838653,
       "keyFiles": [
         "PKG-INFO",
         "SOURCES.txt",
@@ -63,7 +63,7 @@
       "path": "config",
       "purpose": "Configuration files",
       "fileCount": 1,
-      "lastAccessed": 1780044222244,
+      "lastAccessed": 1782282838654,
       "keyFiles": [
         "mcp-server.config.json"
       ]
@@ -72,37 +72,46 @@
       "path": "extensions",
       "purpose": null,
       "fileCount": 1,
-      "lastAccessed": 1780044222244,
+      "lastAccessed": 1782282838657,
       "keyFiles": [
         "__init__.py"
+      ]
+    },
+    "hf-cache": {
+      "path": "hf-cache",
+      "purpose": null,
+      "fileCount": 1,
+      "lastAccessed": 1782282838657,
+      "keyFiles": [
+        "CACHEDIR.TAG"
       ]
     },
     "prototype": {
       "path": "prototype",
       "purpose": null,
       "fileCount": 0,
-      "lastAccessed": 1780044222245,
+      "lastAccessed": 1782282838658,
       "keyFiles": []
     },
     "py.typed": {
       "path": "py.typed",
       "purpose": null,
       "fileCount": 0,
-      "lastAccessed": 1780044222246,
+      "lastAccessed": 1782282838658,
       "keyFiles": []
     },
     "src": {
       "path": "src",
       "purpose": "Source code",
       "fileCount": 0,
-      "lastAccessed": 1780044222246,
+      "lastAccessed": 1782282838659,
       "keyFiles": []
     },
     "tests": {
       "path": "tests",
       "purpose": "Test files",
       "fileCount": 4,
-      "lastAccessed": 1780044222247,
+      "lastAccessed": 1782282838659,
       "keyFiles": [
         "__init__.py",
         "test_config.py",
@@ -111,6 +120,235 @@
       ]
     }
   },
-  "hotPaths": [],
+  "hotPaths": [
+    {
+      "path": "src/mcp_tools/tools/knowledge_base/__init__.py",
+      "accessCount": 39,
+      "lastAccessed": 1782297647754,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/server.py",
+      "accessCount": 16,
+      "lastAccessed": 1782294542032,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/tools/knowledge_base/embedding.py",
+      "accessCount": 15,
+      "lastAccessed": 1782294568504,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/tools/remote_board/serial.py",
+      "accessCount": 12,
+      "lastAccessed": 1780048639731,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/config.py",
+      "accessCount": 12,
+      "lastAccessed": 1782294437572,
+      "type": "file"
+    },
+    {
+      "path": "config/mcp-server.config.json",
+      "accessCount": 9,
+      "lastAccessed": 1782290940971,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/tools/remote_board/telnet.py",
+      "accessCount": 7,
+      "lastAccessed": 1780047229152,
+      "type": "file"
+    },
+    {
+      "path": "mcp_board.py",
+      "accessCount": 7,
+      "lastAccessed": 1780051392590,
+      "type": "file"
+    },
+    {
+      "path": "pyproject.toml",
+      "accessCount": 7,
+      "lastAccessed": 1782297652237,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/tools/remote_board/protocol.py",
+      "accessCount": 6,
+      "lastAccessed": 1780049160415,
+      "type": "file"
+    },
+    {
+      "path": "tests/knowledge_base/test_integration.py",
+      "accessCount": 6,
+      "lastAccessed": 1782294233837,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/tools/knowledge_base/vectorstore.py",
+      "accessCount": 6,
+      "lastAccessed": 1782294458817,
+      "type": "file"
+    },
+    {
+      "path": "usage.md",
+      "accessCount": 6,
+      "lastAccessed": 1782297199227,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/tools/knowledge_base/document_loader.py",
+      "accessCount": 6,
+      "lastAccessed": 1782297658536,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/tools/remote_board/__init__.py",
+      "accessCount": 5,
+      "lastAccessed": 1780049160361,
+      "type": "file"
+    },
+    {
+      "path": "tests/test_config.py",
+      "accessCount": 4,
+      "lastAccessed": 1782286935092,
+      "type": "file"
+    },
+    {
+      "path": "tests/knowledge_base/test_vectorstore.py",
+      "accessCount": 4,
+      "lastAccessed": 1782289331134,
+      "type": "file"
+    },
+    {
+      "path": "tests/e2e/test_server_integration.py",
+      "accessCount": 3,
+      "lastAccessed": 1782286991170,
+      "type": "file"
+    },
+    {
+      "path": "tests/knowledge_base/test_document_loader.py",
+      "accessCount": 3,
+      "lastAccessed": 1782297066028,
+      "type": "file"
+    },
+    {
+      "path": "tests/knowledge_base/test_kb_tools.py",
+      "accessCount": 2,
+      "lastAccessed": 1782286754942,
+      "type": "file"
+    },
+    {
+      "path": "tests/knowledge_base/test_embedding.py",
+      "accessCount": 2,
+      "lastAccessed": 1782286768746,
+      "type": "file"
+    },
+    {
+      "path": "tests/e2e/test_kb_register.py",
+      "accessCount": 2,
+      "lastAccessed": 1782286782632,
+      "type": "file"
+    },
+    {
+      "path": "dvt_test.py",
+      "accessCount": 1,
+      "lastAccessed": 1780046107456,
+      "type": "file"
+    },
+    {
+      "path": ".claude/settings.local.json",
+      "accessCount": 1,
+      "lastAccessed": 1780047381780,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/tools/remote_board/cli.py",
+      "accessCount": 1,
+      "lastAccessed": 1780049160344,
+      "type": "file"
+    },
+    {
+      "path": "tests/e2e/test_server.py",
+      "accessCount": 1,
+      "lastAccessed": 1780049172210,
+      "type": "file"
+    },
+    {
+      "path": ".claude/CLAUDE.md",
+      "accessCount": 1,
+      "lastAccessed": 1780049486882,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/tools/knowledge_base/vectordb.py",
+      "accessCount": 1,
+      "lastAccessed": 1782284423097,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/tools/knowledge_base/indexer.py",
+      "accessCount": 1,
+      "lastAccessed": 1782284425888,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/tools/knowledge_base/search.py",
+      "accessCount": 1,
+      "lastAccessed": 1782284426958,
+      "type": "file"
+    },
+    {
+      "path": "docs/langChain/000-rag/rag.readme.md",
+      "accessCount": 1,
+      "lastAccessed": 1782284838685,
+      "type": "file"
+    },
+    {
+      "path": "docs/langChain/000-rag/document_loader.py",
+      "accessCount": 1,
+      "lastAccessed": 1782284839255,
+      "type": "file"
+    },
+    {
+      "path": "docs/langChain/000-rag/app.py",
+      "accessCount": 1,
+      "lastAccessed": 1782284840268,
+      "type": "file"
+    },
+    {
+      "path": "docs/langChain/000-rag/config.py",
+      "accessCount": 1,
+      "lastAccessed": 1782284840927,
+      "type": "file"
+    },
+    {
+      "path": "docs/langChain/examples/simple.py",
+      "accessCount": 1,
+      "lastAccessed": 1782284842250,
+      "type": "file"
+    },
+    {
+      "path": "tests/knowledge_base/test_embedding_new.py",
+      "accessCount": 1,
+      "lastAccessed": 1782286627459,
+      "type": "file"
+    },
+    {
+      "path": "tests/knowledge_base/test_startup_flow.py",
+      "accessCount": 1,
+      "lastAccessed": 1782294349967,
+      "type": "file"
+    },
+    {
+      "path": "docs/RAG_KB_REFACTOR_NOTES.md",
+      "accessCount": 1,
+      "lastAccessed": 1782295023749,
+      "type": "file"
+    }
+  ],
   "userDirectives": []
 }

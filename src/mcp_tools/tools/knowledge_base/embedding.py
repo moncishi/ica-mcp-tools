@@ -1,59 +1,59 @@
-"""Non-blocking embedding model loading via sentence-transformers.
+"""Embedding backend — DashScope via LangChain.
 
-The model is loaded inside ``run_in_executor`` so the event loop is not
-blocked during startup.  A boolean ``model_ready`` flag lets downstream
-code check availability before calling ``embed()``.
+Provides a unified interface for embedding documents and queries.
+Uses DashScopeEmbeddings from langchain-community as the primary backend.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from functools import partial
+import os
+from typing import TYPE_CHECKING
 
-import numpy as np
+if TYPE_CHECKING:
+    from langchain_core.embeddings import Embeddings
 
 logger = logging.getLogger(__name__)
 
-
-# Module-level cache so the model is a singleton across the process.
-_embedder: object | None = None
+# Module-level singleton.
+_embedder: Embeddings | None = None
 _model_ready = False
-_loop: asyncio.AbstractEventLoop | None = None
 
 
 async def load_model(
-    model_name: str = "all-MiniLM-L6-v2",
-    executor: asyncio.AbstractEventLoop | None = None,
+    api_key: str | None = None,
+    model: str = "text-embedding-v2",
 ) -> None:
-    """Load a sentence-transformers model in a thread executor.
+    """Initialize the DashScope embedding model.
 
     Sets the global ``_embedder`` and ``_model_ready`` flag when done.
     Safe to call multiple times — subsequent calls are no-ops.
     """
-    global _embedder, _model_ready, _loop
+    global _embedder, _model_ready
 
     if _model_ready:
         return
 
-    loop = executor or asyncio.get_running_loop()
-    _loop = loop
+    key = api_key or os.environ.get("DASHSCOPE_API_KEY")
+    if not key:
+        logger.warning(
+            "DASHSCOPE_API_KEY not set — embedding will fail until configured."
+        )
+        return
 
-    logger.info("Loading embedding model '%s' in executor …", model_name)
+    def _load() -> Embeddings:
+        from langchain_community.embeddings import DashScopeEmbeddings
 
-    def _load() -> object:
-        # Delayed import so sentence-transformers is only required when
-        # the KB feature is actually used.
-        from sentence_transformers import SentenceTransformer
-
-        return SentenceTransformer(model_name)
+        return DashScopeEmbeddings(model=model, dashscope_api_key=key)
 
     try:
+        loop = asyncio.get_running_loop()
         _embedder = await loop.run_in_executor(None, _load)
         _model_ready = True
-        logger.info("Embedding model '%s' ready.", model_name)
+        logger.info("DashScope embedding model '%s' ready.", model)
     except Exception:
-        logger.exception("Failed to load embedding model '%s'", model_name)
+        logger.exception("Failed to load DashScope embedding model '%s'", model)
         raise
 
 
@@ -61,59 +61,31 @@ def is_ready() -> bool:
     return _model_ready
 
 
-async def embed(texts: str | list[str]) -> np.ndarray:
-    """Embed one or more texts.
+async def embed_documents(texts: list[str]) -> list[list[float]]:
+    """Embed a batch of document texts.
 
-    Returns (n, dim) numpy array.
+    Returns list of embedding vectors.
 
     Raises:
-        RuntimeError: If *load_model* has not completed yet.
+        RuntimeError: If the model is not ready.
     """
-    global _embedder, _loop
-
     if not _model_ready or _embedder is None:
-        raise RuntimeError("Model not ready; wait for load_model() to complete.")
+        raise RuntimeError("Embedding model not ready; wait for load_model().")
 
-    if isinstance(texts, str):
-        texts = [texts]
-
-    loop = _loop or asyncio.get_running_loop()
-
-    def _encode() -> np.ndarray:
-        # typing: _embedder is SentenceTransformer once loaded
-        return _embedder.encode(texts, normalize_embeddings=True)  # type: ignore[union-attr]
-
-    return await loop.run_in_executor(None, _encode)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, _embedder.embed_documents, texts)
 
 
-def chunk_text(text: str, chunk_size: int = 2000) -> list[str]:
-    """Split *text* into chunks of approximately *chunk_size* characters.
+async def embed_query(text: str) -> list[float]:
+    """Embed a single query text.
 
-    Splits on paragraph boundaries (``\\n\\n``) when possible, falling
-    back to sentence boundaries (``. ``) and finally to exact character
-    count.
+    Returns a single embedding vector.
+
+    Raises:
+        RuntimeError: If the model is not ready.
     """
-    if not text:
-        return []
+    if not _model_ready or _embedder is None:
+        raise RuntimeError("Embedding model not ready; wait for load_model().")
 
-    chunks: list[str] = []
-    start = 0
-    text_len = len(text)
-
-    while start < text_len:
-        end = min(start + chunk_size, text_len)
-
-        if end < text_len:
-            # Try to break at a paragraph boundary.
-            paragraph_break = text.rfind("\n\n", start, end)
-            if paragraph_break > start:
-                end = paragraph_break + 1
-            else:
-                sentence_break = text.rfind(". ", start, end)
-                if sentence_break > start:
-                    end = sentence_break + 2
-
-        chunks.append(text[start:end].strip())
-        start = end
-
-    return [c for c in chunks if c]
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, _embedder.embed_query, text)

@@ -73,7 +73,7 @@ class TelnetConnection(ProtocolConnection):
         writer = self._writer
         reader = self._reader
 
-        writer.write((command + "\n").encode("utf-8"))
+        writer.write(command + "\n")
 
         data = ""
         deadline = time.monotonic() + timeout

@@ -3,7 +3,10 @@
   "knowledge_base_dir": "./kb",
   "plugin_scan_path": "./extensions/",
   "embedding": {
-    "provider": "local",
-    "model": "all-MiniLM-L6-v2"
-  }
+    "provider": "dashscope",
+    "model": "text-embedding-v4",
+    "api_key": "sk-f2f283a205954bf7adb354591eb950df"
+  },
+  "auto_ingest_dirs": ["D:/knowledge_base"],
+  "vectorstore_dir": "D:/chromadb_data"
 }

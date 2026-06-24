@@ -8,10 +8,18 @@ dependencies = [
     "pyserial",
     "paramiko",
     "telnetlib3",
-    "hnswlib",
     "numpy",
-    "sentence-transformers",
-    "python-docx",
+    # LangChain ecosystem
+    "langchain>=0.3.0",
+    "langchain-community>=0.3.0",
+    "langchain-text-splitters>=0.3.0",
+    # Vector store
+    "chromadb>=0.5.0",
+    # Embedding (DashScope)
+    "dashscope>=1.20.0",
+    # Document parsing
+    "pymupdf>=1.24.0",
+    "python-docx>=1.0.0",
 ]
 
 [project.optional-dependencies]

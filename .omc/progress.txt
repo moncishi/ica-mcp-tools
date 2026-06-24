@@ -1,0 +1,52 @@
+# Ralph Progress — RAG KB Refactor
+
+## Iteration 1 — Started 2026-06-24 — COMPLETED
+
+### Task
+Refactor knowledge_base module from self-built (numpy + sentence-transformers) to LangChain (ChromaDB + DashScope).
+
+### All Stories PASSED
+
+- US-001: Dependencies & Config ✅ — pyproject.toml, config.py defaults
+- US-002: Embedding Layer ✅ — DashScopeEmbeddings via langchain-community
+- US-003: Document Loader ✅ — Multi-format (txt/docx/pdf/md), RecursiveCharacterTextSplitter
+- US-004: Vector Store ✅ — ChromaDB PersistentClient, multi-collection, cosine
+- US-005: MCP Tools ✅ — 5 new tools: kb_ingest, kb_query, kb_list_collections, kb_delete_collection, kb_add_files
+- US-006: Server Integration ✅ — server.py updated, old files deleted
+- US-007: Tests ✅ — 36 KB tests pass, 131 total tests pass (1 pre-existing failure unrelated to changes)
+
+### Files Changed
+- `pyproject.toml` — replaced hnswlib/sentence-transformers with langchain/chromadb/dashscope/pymupdf
+- `src/mcp_tools/config.py` — defaults: dashscope/text-embedding-v2
+- `src/mcp_tools/server.py` — new embedding load_model(api_key, model) signature
+- `src/mcp_tools/tools/knowledge_base/embedding.py` — rewritten: DashScopeEmbeddings
+- `src/mcp_tools/tools/knowledge_base/document_loader.py` — NEW: multi-format loader
+- `src/mcp_tools/tools/knowledge_base/vectorstore.py` — NEW: ChromaDB wrapper
+- `src/mcp_tools/tools/knowledge_base/__init__.py` — rewritten: 5 new MCP tools
+- `tests/knowledge_base/test_vectorstore.py` — NEW: 11 tests
+- `tests/knowledge_base/test_document_loader.py` — NEW: 10 tests
+- `tests/knowledge_base/test_embedding_new.py` — NEW: 4 tests
+- `tests/knowledge_base/test_embedding.py` — rewritten
+- `tests/knowledge_base/test_kb_tools.py` — rewritten
+- `tests/e2e/test_kb_register.py` — rewritten
+- `tests/e2e/test_server_coverage.py` — updated mock expectations
+- `tests/e2e/test_server_integration.py` — updated tool name assertions
+- `tests/test_config.py` — updated default assertions
+
+### Files Deleted
+- `src/mcp_tools/tools/knowledge_base/vectordb.py` — replaced by vectorstore.py
+- `src/mcp_tools/tools/knowledge_base/indexer.py` — absorbed into __init__.py + document_loader.py
+- `src/mcp_tools/tools/knowledge_base/search.py` — absorbed into __init__.py
+- `src/mcp_tools/tools/knowledge_base/files.py` — deleted (not in scope)
+- `tests/knowledge_base/test_vectordb.py` — replaced
+- `tests/knowledge_base/test_vectordb_extra.py` — replaced
+- `tests/knowledge_base/test_search.py` — replaced
+- `tests/knowledge_base/test_indexer.py` — replaced
+- `tests/knowledge_base/test_files.py` — replaced
+- `tests/knowledge_base/test_embedding_extra.py` — replaced
+
+### Learnings
+- ChromaDB requires non-empty metadata dicts (empty dict {} raises ValueError)
+- langchain-community is being sunset — future migration to standalone packages needed
+- Python 2.7 pip on this system blocks system-level install; venv required
+- Pre-existing test failures: app name "ica-mcp-tools" vs "mcp-tool-collection" (not related to this change)

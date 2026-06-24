@@ -20,7 +20,7 @@ async def test_load_embedding_model_success():
         new_callable=AsyncMock,
     ) as mock_load:
         await _load_embedding_model(config)
-        mock_load.assert_awaited_once_with(model_name="all-MiniLM-L6-v2")
+        mock_load.assert_awaited_once_with(api_key=None, model="text-embedding-v2")
 
 
 @pytest.mark.asyncio
