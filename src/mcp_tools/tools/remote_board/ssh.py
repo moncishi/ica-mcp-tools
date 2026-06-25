@@ -58,6 +58,13 @@ class SSHConnection(ProtocolConnection):
             logger.info("SSH: connected to %s:%d", config.host, config.port)
         except Exception:
             logger.exception("SSH: connection failed to %s:%d", config.host, config.port)
+            # Close the SSH client if it connected but SFTP failed.
+            if self._client:
+                try:
+                    await asyncio.to_thread(self._client.close)
+                except Exception:
+                    pass
+                self._client = None
             raise
 
     async def disconnect(self) -> None:
@@ -100,7 +107,7 @@ class SSHConnection(ProtocolConnection):
             if err:
                 output += f"\n[stderr]\n{err}"
             return ExecuteResult(
-                output=output,
+                output=output.strip("\r\n"),
                 exit_code=exit_code,
                 duration_ms=0.0,
             )

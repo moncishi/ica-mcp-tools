@@ -1,4 +1,4 @@
-"""Tests for serial connection — prompt matching, timeout, SendExpectResult."""
+"""Tests for serial connection — send, recv, connect/disconnect."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import pytest
 
 from mcp_tools.tools.remote_board.protocol import (
     ConnectionConfig,
-    ExecuteResult,
     SendExpectResult,
 )
 from mcp_tools.tools.remote_board.serial import SerialConnection
@@ -35,41 +34,44 @@ def conn(mock_serial) -> SerialConnection:
 
 
 @pytest.mark.asyncio
-async def test_send_expect_matched(conn, mock_serial):
-    """Prompt pattern matches and returns collected data."""
-    mock_serial.reset_input_buffer = MagicMock()
-    mock_serial.write = MagicMock()
-    # Simulate receiving data with prompt.
-    mock_serial.read.side_effect = [
-        b"hello\r\n",
-        b"user@board:~$ ",
-        b"",  # end reads
-    ]
-
-    result = await conn.execute("echo hello", timeout=10.0)
-    assert isinstance(result, ExecuteResult)
-    assert result.timed_out is False
-    assert "hello" in result.output
+async def test_send_writes_bytes(conn, mock_serial):
+    """send() writes raw bytes to the serial port."""
+    await conn.send(b"test data")
+    mock_serial.write.assert_called_once_with(b"test data")
 
 
 @pytest.mark.asyncio
-async def test_send_expect_timeout(conn, mock_serial):
-    """Timeout returns partial data with timed_out=True."""
-    mock_serial.reset_input_buffer = MagicMock()
-    mock_serial.write = MagicMock()
-    mock_serial.read.return_value = b"partial output "
-
-    result = await conn.execute("slow-cmd", timeout=0.5)
-    assert result.timed_out is True
-    assert "partial output" in result.output
-
-
-@pytest.mark.asyncio
-async def test_execute_not_connected():
-    """Calling execute without connect raises RuntimeError."""
-    conn = SerialConnection()
+async def test_send_not_connected():
+    """send() raises RuntimeError when not connected."""
+    c = SerialConnection()
     with pytest.raises(RuntimeError, match="not connected"):
-        await conn.execute("ls", timeout=10.0)
+        await c.send(b"data")
+
+
+@pytest.mark.asyncio
+async def test_recv_collects_data(conn, mock_serial):
+    """recv() reads until timeout."""
+    mock_serial.read.return_value = b"hello"
+
+    call_count = [0]
+
+    def _monotonic():
+        call_count[0] += 1
+        if call_count[0] <= 3:
+            return 0.0
+        return 100.0
+
+    with patch("time.monotonic", side_effect=_monotonic):
+        data = await conn.recv(timeout=0.5)
+    assert b"hello" in data
+
+
+@pytest.mark.asyncio
+async def test_recv_not_connected():
+    """recv() raises RuntimeError when not connected."""
+    c = SerialConnection()
+    with pytest.raises(RuntimeError, match="not connected"):
+        await c.recv(timeout=1.0)
 
 
 @pytest.mark.asyncio
@@ -90,17 +92,7 @@ async def test_connect_and_disconnect():
 
 
 @pytest.mark.asyncio
-async def test_upload_download_delegates(conn, mock_serial):
-    """upload/download delegate to file_transfer."""
-    mock_serial.reset_input_buffer = MagicMock()
-    mock_serial.write = MagicMock()
-    mock_serial.read.return_value = b"done\r\n$ "
-
-    with patch(
-        "mcp_tools.tools.remote_board.file_transfer.upload_base64",
-        return_value=AsyncMock(),
-    ) as mock_up:
-        mock_up.return_value.bytes_transferred = 42
-        mock_up.return_value.duration_ms = 10.0
-        result = await conn.upload("/local/path", "/remote/path")
-        assert result.bytes_transferred == 42
+async def test_disconnect_not_connected():
+    """disconnect is safe when not connected."""
+    c = SerialConnection()
+    await c.disconnect()

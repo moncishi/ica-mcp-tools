@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "lastScanned": 1782282838662,
+  "lastScanned": 1782373571963,
   "projectRoot": "/home/ubuntu-file/ica-mcp-server",
   "techStack": {
     "languages": [
@@ -25,7 +25,7 @@
   },
   "build": {
     "buildCommand": null,
-    "testCommand": ".venv/bin/python -m pytest tests/knowledge_base/test_integration.py tests/knowledge_base/test_startup_flow.py -v --tb=short 2>&1",
+    "testCommand": "/home/ubuntu-file/ica-mcp-server/.venv/bin/python -c \"import rank_bm25; print('rank_bm25 OK')\" && /home/ubuntu-file/ica-mcp-server/.venv/bin/python -m pytest tests/remote_board/ tests/e2e/test_rb_register.py tests/e2e/test_server_integration.py -q 2>&1",
     "lintCommand": "ruff check",
     "devCommand": null,
     "scripts": {}
@@ -40,6 +40,7 @@
     "isMonorepo": false,
     "workspaces": [],
     "mainDirectories": [
+      "docs",
       "src",
       "tests"
     ],
@@ -51,7 +52,7 @@
       "path": "UNKNOWN.egg-info",
       "purpose": null,
       "fileCount": 4,
-      "lastAccessed": 1782282838653,
+      "lastAccessed": 1782373571952,
       "keyFiles": [
         "PKG-INFO",
         "SOURCES.txt",
@@ -59,20 +60,38 @@
         "top_level.txt"
       ]
     },
+    "chromadb_data": {
+      "path": "chromadb_data",
+      "purpose": null,
+      "fileCount": 1,
+      "lastAccessed": 1782373571953,
+      "keyFiles": [
+        "chroma.sqlite3"
+      ]
+    },
     "config": {
       "path": "config",
       "purpose": "Configuration files",
       "fileCount": 1,
-      "lastAccessed": 1782282838654,
+      "lastAccessed": 1782373571954,
       "keyFiles": [
         "mcp-server.config.json"
+      ]
+    },
+    "docs": {
+      "path": "docs",
+      "purpose": "Documentation",
+      "fileCount": 1,
+      "lastAccessed": 1782373571954,
+      "keyFiles": [
+        "RAG_KB_REFACTOR_NOTES.md"
       ]
     },
     "extensions": {
       "path": "extensions",
       "purpose": null,
       "fileCount": 1,
-      "lastAccessed": 1782282838657,
+      "lastAccessed": 1782373571955,
       "keyFiles": [
         "__init__.py"
       ]
@@ -80,51 +99,88 @@
     "hf-cache": {
       "path": "hf-cache",
       "purpose": null,
-      "fileCount": 1,
-      "lastAccessed": 1782282838657,
-      "keyFiles": [
-        "CACHEDIR.TAG"
-      ]
+      "fileCount": 0,
+      "lastAccessed": 1782373571956,
+      "keyFiles": []
     },
     "prototype": {
       "path": "prototype",
       "purpose": null,
       "fileCount": 0,
-      "lastAccessed": 1782282838658,
+      "lastAccessed": 1782373571956,
       "keyFiles": []
     },
     "py.typed": {
       "path": "py.typed",
       "purpose": null,
       "fileCount": 0,
-      "lastAccessed": 1782282838658,
+      "lastAccessed": 1782373571957,
       "keyFiles": []
     },
     "src": {
       "path": "src",
       "purpose": "Source code",
       "fileCount": 0,
-      "lastAccessed": 1782282838659,
+      "lastAccessed": 1782373571957,
       "keyFiles": []
     },
     "tests": {
       "path": "tests",
       "purpose": "Test files",
       "fileCount": 4,
-      "lastAccessed": 1782282838659,
+      "lastAccessed": 1782373571957,
       "keyFiles": [
         "__init__.py",
         "test_config.py",
         "test_plugin.py",
         "test_shared.py"
       ]
+    },
+    "winvenv": {
+      "path": "winvenv",
+      "purpose": null,
+      "fileCount": 1,
+      "lastAccessed": 1782373571958,
+      "keyFiles": [
+        "pyvenv.cfg"
+      ]
+    },
+    "winvenv/Lib": {
+      "path": "winvenv/Lib",
+      "purpose": "Library code",
+      "fileCount": 0,
+      "lastAccessed": 1782373571961,
+      "keyFiles": []
+    },
+    "winvenv/Scripts": {
+      "path": "winvenv/Scripts",
+      "purpose": "Build/utility scripts",
+      "fileCount": 61,
+      "lastAccessed": 1782373571963,
+      "keyFiles": [
+        "Activate.ps1",
+        "activate",
+        "activate.bat"
+      ]
     }
   },
   "hotPaths": [
     {
       "path": "src/mcp_tools/tools/knowledge_base/__init__.py",
-      "accessCount": 39,
-      "lastAccessed": 1782297647754,
+      "accessCount": 45,
+      "lastAccessed": 1782355875756,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/tools/remote_board/serial.py",
+      "accessCount": 21,
+      "lastAccessed": 1782376317348,
+      "type": "file"
+    },
+    {
+      "path": "src/mcp_tools/tools/remote_board/protocol.py",
+      "accessCount": 17,
+      "lastAccessed": 1782377885202,
       "type": "file"
     },
     {
@@ -140,9 +196,9 @@
       "type": "file"
     },
     {
-      "path": "src/mcp_tools/tools/remote_board/serial.py",
-      "accessCount": 12,
-      "lastAccessed": 1780048639731,
+      "path": "src/mcp_tools/tools/remote_board/telnet.py",
+      "accessCount": 14,
+      "lastAccessed": 1782376318354,
       "type": "file"
     },
     {
@@ -152,33 +208,33 @@
       "type": "file"
     },
     {
+      "path": "src/mcp_tools/tools/remote_board/__init__.py",
+      "accessCount": 12,
+      "lastAccessed": 1782380833095,
+      "type": "file"
+    },
+    {
       "path": "config/mcp-server.config.json",
       "accessCount": 9,
       "lastAccessed": 1782290940971,
       "type": "file"
     },
     {
-      "path": "src/mcp_tools/tools/remote_board/telnet.py",
-      "accessCount": 7,
-      "lastAccessed": 1780047229152,
-      "type": "file"
-    },
-    {
       "path": "mcp_board.py",
-      "accessCount": 7,
-      "lastAccessed": 1780051392590,
+      "accessCount": 9,
+      "lastAccessed": 1782378250913,
       "type": "file"
     },
     {
       "path": "pyproject.toml",
-      "accessCount": 7,
-      "lastAccessed": 1782297652237,
+      "accessCount": 9,
+      "lastAccessed": 1782381191302,
       "type": "file"
     },
     {
-      "path": "src/mcp_tools/tools/remote_board/protocol.py",
-      "accessCount": 6,
-      "lastAccessed": 1780049160415,
+      "path": "src/mcp_tools/tools/knowledge_base/document_loader.py",
+      "accessCount": 7,
+      "lastAccessed": 1782355215751,
       "type": "file"
     },
     {
@@ -200,15 +256,33 @@
       "type": "file"
     },
     {
-      "path": "src/mcp_tools/tools/knowledge_base/document_loader.py",
+      "path": "src/mcp_tools/tools/remote_board/ssh.py",
       "accessCount": 6,
-      "lastAccessed": 1782297658536,
+      "lastAccessed": 1782376316709,
       "type": "file"
     },
     {
-      "path": "src/mcp_tools/tools/remote_board/__init__.py",
+      "path": "src/mcp_tools/tools/remote_board/cli.py",
       "accessCount": 5,
-      "lastAccessed": 1780049160361,
+      "lastAccessed": 1782378118086,
+      "type": "file"
+    },
+    {
+      "path": "tests/remote_board/test_serial.py",
+      "accessCount": 5,
+      "lastAccessed": 1782378292421,
+      "type": "file"
+    },
+    {
+      "path": "tests/e2e/test_server_integration.py",
+      "accessCount": 5,
+      "lastAccessed": 1782378408801,
+      "type": "file"
+    },
+    {
+      "path": "tests/remote_board/test_serial_advanced.py",
+      "accessCount": 5,
+      "lastAccessed": 1782378435848,
       "type": "file"
     },
     {
@@ -224,15 +298,33 @@
       "type": "file"
     },
     {
-      "path": "tests/e2e/test_server_integration.py",
-      "accessCount": 3,
-      "lastAccessed": 1782286991170,
+      "path": "src/mcp_tools/tools/remote_board/file_transfer.py",
+      "accessCount": 4,
+      "lastAccessed": 1782376603652,
+      "type": "file"
+    },
+    {
+      "path": "tests/remote_board/test_register.py",
+      "accessCount": 4,
+      "lastAccessed": 1782378272252,
       "type": "file"
     },
     {
       "path": "tests/knowledge_base/test_document_loader.py",
       "accessCount": 3,
       "lastAccessed": 1782297066028,
+      "type": "file"
+    },
+    {
+      "path": "tests/e2e/test_rb_register.py",
+      "accessCount": 3,
+      "lastAccessed": 1782378405100,
+      "type": "file"
+    },
+    {
+      "path": "CLAUDE.md",
+      "accessCount": 3,
+      "lastAccessed": 1782378557189,
       "type": "file"
     },
     {
@@ -254,6 +346,24 @@
       "type": "file"
     },
     {
+      "path": "tests/remote_board/test_ssh.py",
+      "accessCount": 2,
+      "lastAccessed": 1782376599268,
+      "type": "file"
+    },
+    {
+      "path": "tests/remote_board/test_ssh_advanced.py",
+      "accessCount": 2,
+      "lastAccessed": 1782376600626,
+      "type": "file"
+    },
+    {
+      "path": "tests/remote_board/test_file_transfer.py",
+      "accessCount": 2,
+      "lastAccessed": 1782376601945,
+      "type": "file"
+    },
+    {
       "path": "dvt_test.py",
       "accessCount": 1,
       "lastAccessed": 1780046107456,
@@ -263,12 +373,6 @@
       "path": ".claude/settings.local.json",
       "accessCount": 1,
       "lastAccessed": 1780047381780,
-      "type": "file"
-    },
-    {
-      "path": "src/mcp_tools/tools/remote_board/cli.py",
-      "accessCount": 1,
-      "lastAccessed": 1780049160344,
       "type": "file"
     },
     {
@@ -347,6 +451,12 @@
       "path": "docs/RAG_KB_REFACTOR_NOTES.md",
       "accessCount": 1,
       "lastAccessed": 1782295023749,
+      "type": "file"
+    },
+    {
+      "path": ".claude/plans/001-split-board-tools.md",
+      "accessCount": 1,
+      "lastAccessed": 1782376690981,
       "type": "file"
     }
   ],

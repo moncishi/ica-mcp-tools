@@ -43,9 +43,10 @@ This is a **FastMCP 3.x** server (`mcp-tool-collection`) providing two tool grou
 5. Run with `stateless_http=True` transport
 
 ### Remote Board (`src/mcp_tools/tools/remote_board/`)
-- **Protocol pattern**: `ProtocolConnection` ABC in `protocol.py` defines `connect/execute/disconnect/upload/download`. Three implementations: `SSHConnection` (paramiko via `asyncio.to_thread`), `SerialConnection` (pyserial with prompt-pattern matching), `TelnetConnection` (telnetlib3).
+- **Protocol-specific tools**: 9 MCP tools split by protocol — SSH (`ssh_connect/disconnect/execute/upload/download`) and Serial (`serial_connect/disconnect/send/read`). No unified `board_*` tools.
+- **SSH** (`ssh.py`): `SSHConnection` via paramiko + `asyncio.to_thread`. `ssh_execute` returns output + exit code. File transfer via SFTP.
+- **Serial** (`serial.py`): `SerialConnection` via pyserial. `serial_send` writes data only, `serial_read` reads buffer only — AI orchestrates send/read flow. No file transfer.
 - **Connection registry**: Module-level `_connections` dict in `protocol.py` — keyed by `"{protocol}://{host}:{port}"`. All connections auto-disconnected on server shutdown.
-- **File transfer**: SSH uses SFTP; serial/telnet use chunked base64 via `file_transfer.py`.
 - **Thread safety**: Each connection uses an `asyncio.Lock`; paramiko ops offloaded to `asyncio.to_thread`.
 
 ### Knowledge Base (`src/mcp_tools/tools/knowledge_base/`)
@@ -65,7 +66,7 @@ Scans `extensions/` directory for subdirectories that export `register(mcp: Fast
 - 154 tests across `tests/`, `tests/remote_board/`, `tests/knowledge_base/`, `tests/e2e/`
 - `pytest-asyncio` with `asyncio_mode = "auto"` — no `@pytest.mark.asyncio` decorator needed (but present in some tests)
 - E2E tests (`tests/e2e/`) verify FastMCP 3.x contract: `ToolError` → `isError=True`, stateless multi-call, unknown tool → `NotFoundError`
-- Remote board tests mock the transport layer (paramiko, pyserial, telnetlib3)
+- Remote board tests mock the transport layer (paramiko, pyserial)
 - KB tests use real embedding model loading; some mock it
 
 # CLAUDE.md

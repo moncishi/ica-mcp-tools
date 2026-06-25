@@ -31,8 +31,10 @@ async def test_server_create_and_list_tools():
 
     tools = await app.list_tools()
     tool_names = [t.name for t in tools]
-    assert "board_connect" in tool_names
-    assert "board_execute" in tool_names
+    assert "ssh_connect" in tool_names
+    assert "ssh_execute" in tool_names
+    assert "serial_connect" in tool_names
+    assert "serial_send" in tool_names
     assert "kb_ingest" in tool_names
     assert "kb_query" in tool_names
 

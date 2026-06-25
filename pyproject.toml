@@ -7,8 +7,8 @@ dependencies = [
     "fastmcp>=3.0.0",
     "pyserial",
     "paramiko",
-    "telnetlib3",
     "numpy",
+    "rank_bm25",
     # LangChain ecosystem
     "langchain>=0.3.0",
     "langchain-community>=0.3.0",

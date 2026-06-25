@@ -361,7 +361,8 @@ def register(mcp: FastMCP) -> None:
                 source = info["meta"].get("source", "") if info["meta"] else ""
                 tag = f" [{source_type}]" if source_type else ""
                 lines.append(f"{i}. [similarity: {score}]{tag} {source}")
-                lines.append(f"   {info['doc'][:300]}")
+                doc_preview = info['doc'][:300].strip('\r\n')
+                lines.append(f"   {doc_preview}")
                 lines.append("")
 
             return "\n".join(lines)

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
-
 import pytest
 
 
@@ -17,9 +15,15 @@ async def test_rb_register_tools():
     register(mcp)
 
     tools = await mcp.list_tools()
-    names = [t.name for t in tools]
-    assert "board_connect" in names
-    assert "board_disconnect" in names
-    assert "board_execute" in names
-    assert "board_upload" in names
-    assert "board_download" in names
+    names = sorted(t.name for t in tools)
+    assert names == [
+        "serial_connect",
+        "serial_disconnect",
+        "serial_read",
+        "serial_send",
+        "ssh_connect",
+        "ssh_disconnect",
+        "ssh_download",
+        "ssh_execute",
+        "ssh_upload",
+    ]

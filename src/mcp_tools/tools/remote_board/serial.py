@@ -64,8 +64,27 @@ class SerialConnection(ProtocolConnection):
             self._assert_connected()
             pattern = self._config.prompt_pattern if self._config else r".*[#$>]\s*$"
             result = await self._send_expect(command, pattern, timeout)
+
+        raw = result.data or ""
+
+        # Strip trailing prompt when matched (the $ anchor keeps it at end)
+        if result.matched and raw:
+            raw = raw[: result.match_start]
+
+        # Strip echoed command when it appears as the first line
+        if raw:
+            sent_cmd = _expand_escapes(command)
+            idx = raw.find("\n")
+            if idx != -1:
+                first_line = raw[:idx].rstrip("\r")
+                if first_line == sent_cmd:
+                    raw = raw[idx + 1 :]
+
+        # Clean up trailing line-ending artifacts
+        raw = raw.strip("\r\n")
+
         return ExecuteResult(
-            output=result.data or "",
+            output=raw,
             timed_out=result.timed_out,
             duration_ms=0.0,
         )
@@ -112,6 +131,7 @@ class SerialConnection(ProtocolConnection):
                         matched=True,
                         timed_out=False,
                         match_position=m.end(),
+                        match_start=m.start(),
                     )
 
         return SendExpectResult(

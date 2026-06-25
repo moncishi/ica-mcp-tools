@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Literal
@@ -11,7 +13,7 @@ from typing import Literal
 
 @dataclass
 class ConnectionConfig:
-    protocol: Literal["ssh", "serial", "telnet"]
+    protocol: Literal["ssh", "serial"]
     host: str = ""
     port: int = 22
     username: str = ""
@@ -42,7 +44,8 @@ class SendExpectResult:
     data: str | None
     matched: bool
     timed_out: bool
-    match_position: int | None = None
+    match_position: int = 0
+    match_start: int = 0
 
 
 # ---------- abstract connection ----------
@@ -77,6 +80,12 @@ _connections: dict[str, ProtocolConnection] = {}
 
 
 def save_connection(cid: str, conn: ProtocolConnection) -> None:
+    old = _connections.get(cid)
+    if old is not None and old is not conn:
+        try:
+            asyncio.ensure_future(old.disconnect())
+        except (RuntimeError, Exception):
+            pass  # no running event loop or disconnect failed
     _connections[cid] = conn
 
 

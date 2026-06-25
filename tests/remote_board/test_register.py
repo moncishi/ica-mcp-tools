@@ -31,55 +31,25 @@ def mock_mcp():
     return mcp
 
 
-def test_register_tool_names():
-    """register() adds tools with expected names.
+def test_register_tool_count():
+    """register() adds 9 tools (5 SSH + 4 Serial)."""
+    from fastmcp import FastMCP
+    from mcp_tools.tools.remote_board import register
 
-    We verify the factory creates correct connection types as a proxy
-    for the tool registration — the actual decorator path is tested
-    via E2E tests.
-    """
-    from mcp_tools.tools.remote_board import _create_connection
+    mcp = FastMCP("rb-test")
+    register(mcp)
 
-    assert _create_connection("serial") is not None
-    assert _create_connection("ssh") is not None
-    assert _create_connection("telnet") is not None
-    assert _create_connection("unknown") is None
-
-
-@pytest.mark.asyncio
-async def test_board_connect_serial():
-    """board_connect handler creates and stores a serial connection."""
-    from mcp_tools.tools.remote_board import _create_connection
-
-    conn = _create_connection("serial")
-    assert conn is not None
-    assert type(conn).__name__ == "SerialConnection"
-
-
-@pytest.mark.asyncio
-async def test_board_connect_ssh():
-    """board_connect creates an SSH connection."""
-    from mcp_tools.tools.remote_board import _create_connection
-
-    conn = _create_connection("ssh")
-    assert conn is not None
-    assert type(conn).__name__ == "SSHConnection"
-
-
-@pytest.mark.asyncio
-async def test_board_connect_telnet():
-    """board_connect creates a Telnet connection."""
-    from mcp_tools.tools.remote_board import _create_connection
-
-    conn = _create_connection("telnet")
-    assert conn is not None
-    assert type(conn).__name__ == "TelnetConnection"
-
-
-@pytest.mark.asyncio
-async def test_board_connect_unknown():
-    """board_connect returns None for unknown protocol."""
-    from mcp_tools.tools.remote_board import _create_connection
-
-    conn = _create_connection("unknown")
-    assert conn is None
+    import asyncio
+    tools = asyncio.run(mcp.list_tools())
+    names = sorted(t.name for t in tools)
+    assert names == [
+        "serial_connect",
+        "serial_disconnect",
+        "serial_read",
+        "serial_send",
+        "ssh_connect",
+        "ssh_disconnect",
+        "ssh_download",
+        "ssh_execute",
+        "ssh_upload",
+    ]

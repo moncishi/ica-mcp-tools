@@ -4,14 +4,13 @@ Usage::
 
     python -m mcp_tools.tools.remote_board.cli --port COM3 send "ls"
     python -m mcp_tools.tools.remote_board.cli --list-ports
-    python -m mcp_tools.tools.remote_board.cli --port COM3 send_expect "cmd" "prompt" 30
+    python -m mcp_tools.tools.remote_board.cli --port COM3 recv --timeout 5
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import logging
 import sys
 
 
@@ -37,9 +36,6 @@ async def _async_main(args: argparse.Namespace) -> None:
                 sys.stdout.buffer.write(data)
             else:
                 print(data.decode("utf-8", errors="replace"))
-        elif args.action == "send_expect":
-            result = await conn.execute(args.data, args.timeout)
-            print(result.output)
         else:
             print(f"Unknown action: {args.action}")
     finally:
@@ -56,10 +52,10 @@ def main() -> None:
     parser.add_argument(
         "action",
         nargs="?",
-        choices=["send", "recv", "send_expect"],
+        choices=["send", "recv"],
         help="Action to perform",
     )
-    parser.add_argument("data", nargs="*", help="Command / data to send")
+    parser.add_argument("data", nargs="*", help="Data to send")
     args = parser.parse_args()
 
     if args.list_ports:

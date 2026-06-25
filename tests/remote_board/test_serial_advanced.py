@@ -1,4 +1,4 @@
-"""Advanced serial tests — _send_expect, recv, edge cases."""
+"""Advanced serial tests — edge cases."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from mcp_tools.tools.remote_board.protocol import ConnectionConfig
 from mcp_tools.tools.remote_board.serial import SerialConnection
 
 
@@ -38,14 +37,13 @@ async def test_recv_collects_data():
     c._ser.read.return_value = b"hello"
 
     import time
-    # Mock monotonic: first call sets deadline, second enters loop, then exit.
     call_count = [0]
 
     def _monotonic():
         call_count[0] += 1
         if call_count[0] <= 3:
-            return 0.0  # first 3 calls: deadline calc + while check + remaining calc
-        return 100.0  # past deadline → exit loop
+            return 0.0
+        return 100.0
 
     with patch("time.monotonic", side_effect=_monotonic):
         data = await c.recv(timeout=0.5)

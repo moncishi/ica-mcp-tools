@@ -5,18 +5,18 @@ Calls the FastMCP HTTP API (streamable-http) to control remote boards.
 Sub-agents invoke this via bash — no MCP tool inheritance needed.
 
 Usage:
-    # Connect
-    python3 mcp_board.py connect serial --host COM5 --baudrate 115200
+    # SSH
+    python3 mcp_board.py ssh connect --host 192.168.1.1 --username root --password pw
+    python3 mcp_board.py ssh exec <connection_id> "ls"
+    python3 mcp_board.py ssh upload <connection_id> /local/file /remote/file
+    python3 mcp_board.py ssh download <connection_id> /remote/file /local/file
+    python3 mcp_board.py ssh disconnect <connection_id>
 
-    # Execute a command (auto-retries with Ctrl+C if terminal is busy)
-    python3 mcp_board.py exec <connection_id> "ls"
-    python3 mcp_board.py exec <connection_id> "cat /icarus/version"
-
-    # Disconnect
-    python3 mcp_board.py disconnect <connection_id>
-
-    # Check connection state
-    python3 mcp_board.py state <connection_id>
+    # Serial
+    python3 mcp_board.py serial connect --port /dev/ttyUSB0 --baudrate 115200
+    python3 mcp_board.py serial send <connection_id> "ls\n"
+    python3 mcp_board.py serial read <connection_id> --timeout 5
+    python3 mcp_board.py serial disconnect <connection_id>
 """
 
 from __future__ import annotations
@@ -25,7 +25,6 @@ import json
 import os
 import sys
 import argparse
-import subprocess
 from typing import Any
 
 import httpx
@@ -43,7 +42,6 @@ def _sse_parse(response_text: str) -> dict[str, Any]:
         line = line.strip()
         if line.startswith("data: "):
             return json.loads(line[6:])
-        # Sometimes FastMCP returns plain JSON without SSE framing
     # Try parsing as plain JSON
     try:
         return json.loads(response_text)
@@ -85,7 +83,7 @@ def _call_tool(name: str, arguments: dict[str, Any], timeout: float = 60.0) -> s
         texts = [c["text"] for c in content if c.get("type") == "text"]
         if texts:
             return "\n".join(texts)
-        return json.dumps(body["result"])  # fallback
+        return json.dumps(body["result"])
     elif "error" in body:
         err = body["error"]
         code = err.get("code", "")
@@ -94,95 +92,102 @@ def _call_tool(name: str, arguments: dict[str, Any], timeout: float = 60.0) -> s
     return f"UNKNOWN_RESPONSE: {resp.text[:500]}"
 
 
-# ---------------------------------------------------------------------------
-# CLI commands
-# ---------------------------------------------------------------------------
-
-def cmd_connect(args: argparse.Namespace) -> None:
-    kwargs: dict[str, Any] = {"protocol": args.protocol, "timeout": args.timeout}
-    if args.host:
-        kwargs["host"] = args.host
-    if args.port:
-        kwargs["port"] = args.port
-    if args.baudrate:
-        kwargs["baudrate"] = args.baudrate
-    if args.username:
-        kwargs["username"] = args.username
-    if args.password:
-        kwargs["password"] = args.password
-
-    result = _call_tool("board_connect", kwargs, timeout=args.timeout + 5)
+def _print_result(result: str) -> None:
+    """Print result and extract CONNECTION_ID on success."""
     print(result)
-
-    # On success, extract connection_id for sub-agent convenience
     if result.startswith("Connected:"):
         cid = result[len("Connected: "):]
         print(f"CONNECTION_ID={cid}", file=sys.stderr)
 
 
-def cmd_exec(args: argparse.Namespace) -> None:
-    """Execute a command.  If the output looks like a busy terminal
-    (no prompt at end), send Ctrl+C first then retry."""
-    command = args.command
+# ---------------------------------------------------------------------------
+# SSH commands
+# ---------------------------------------------------------------------------
 
-    # Try up to 2 times (first attempt may hit a busy terminal)
-    for attempt in range(2):
-        result = _call_tool("board_execute", {
-            "connection_id": args.connection_id,
-            "command": command,
-            "timeout_s": args.timeout,
-        }, timeout=args.timeout + 5)
+def cmd_ssh_connect(args: argparse.Namespace) -> None:
+    kwargs: dict[str, Any] = {
+        "host": args.host,
+        "port": args.port,
+        "timeout": args.timeout,
+    }
+    if args.username:
+        kwargs["username"] = args.username
+    if args.password:
+        kwargs["password"] = args.password
 
-        # Filter out terminal artifacts for clean output
-        lines = result.splitlines()
-        # Remove echo lines (the command itself echoed back)
-        clean_lines = [l for l in lines if l.strip() != command.strip()]
-        # Remove empty shell prompt lines
-        clean_lines = [l for l in clean_lines if l.strip() not in ("#", "$", ">", "# ", "$ ", "> ")]
-
-        if clean_lines:
-            print("\n".join(clean_lines))
-        else:
-            print(result)  # fallback: show raw
-
-        # If the result looks like a command prompt is already shown,
-        # we're done. Otherwise retry with Ctrl+C.
-        if "#" in result or "$" in result or ">" in result:
-            return
-
-        # Send Ctrl+C and retry
-        if attempt == 0:
-            _call_tool("board_execute", {
-                "connection_id": args.connection_id,
-                "command": "\\x03",
-                "timeout_s": 3,
-            }, timeout=8)
-            # Small delay via a no-op command to let terminal settle
-            _call_tool("board_execute", {
-                "connection_id": args.connection_id,
-                "command": "",
-                "timeout_s": 2,
-            }, timeout=7)
+    result = _call_tool("ssh_connect", kwargs, timeout=args.timeout + 5)
+    _print_result(result)
 
 
-def cmd_disconnect(args: argparse.Namespace) -> None:
-    result = _call_tool("board_disconnect", {
+def cmd_ssh_exec(args: argparse.Namespace) -> None:
+    result = _call_tool("ssh_execute", {
+        "connection_id": args.connection_id,
+        "command": args.command,
+        "timeout_s": args.timeout,
+    }, timeout=args.timeout + 5)
+    print(result)
+
+
+def cmd_ssh_upload(args: argparse.Namespace) -> None:
+    result = _call_tool("ssh_upload", {
+        "connection_id": args.connection_id,
+        "local_path": args.local_path,
+        "remote_path": args.remote_path,
+    }, timeout=args.timeout + 5)
+    print(result)
+
+
+def cmd_ssh_download(args: argparse.Namespace) -> None:
+    result = _call_tool("ssh_download", {
+        "connection_id": args.connection_id,
+        "remote_path": args.remote_path,
+        "local_path": args.local_path,
+    }, timeout=args.timeout + 5)
+    print(result)
+
+
+def cmd_ssh_disconnect(args: argparse.Namespace) -> None:
+    result = _call_tool("ssh_disconnect", {
         "connection_id": args.connection_id,
     })
     print(result)
 
 
-def cmd_state(args: argparse.Namespace) -> None:
-    """Check if a connection is alive by running a no-op."""
-    result = _call_tool("board_execute", {
+# ---------------------------------------------------------------------------
+# Serial commands
+# ---------------------------------------------------------------------------
+
+def cmd_serial_connect(args: argparse.Namespace) -> None:
+    kwargs: dict[str, Any] = {
+        "port": args.port,
+        "baudrate": args.baudrate,
+        "timeout": args.timeout,
+    }
+    result = _call_tool("serial_connect", kwargs, timeout=args.timeout + 5)
+    _print_result(result)
+
+
+def cmd_serial_send(args: argparse.Namespace) -> None:
+    result = _call_tool("serial_send", {
         "connection_id": args.connection_id,
-        "command": "",
-        "timeout_s": 5,
-    }, timeout=10)
-    if "not connected" in result.lower() or "No active" in result:
-        print(f"DISCONNECTED: {args.connection_id}")
-    else:
-        print(f"CONNECTED: {args.connection_id}")
+        "data": args.data,
+    }, timeout=args.timeout + 5)
+    print(result)
+
+
+def cmd_serial_read(args: argparse.Namespace) -> None:
+    result = _call_tool("serial_read", {
+        "connection_id": args.connection_id,
+        "timeout_s": args.timeout,
+    }, timeout=args.timeout + 5)
+    print(result)
+
+
+def cmd_serial_disconnect(args: argparse.Namespace) -> None:
+    result = _call_tool("serial_disconnect", {
+        "connection_id": args.connection_id,
+    })
+    print(result)
 
 
 # ---------------------------------------------------------------------------
@@ -194,38 +199,71 @@ def main() -> None:
         description="MCP Board CLI — call MCP board tools via HTTP",
         epilog="MCP_URL env var overrides the default server URL.",
     )
-    sub = parser.add_subparsers(dest="command")
+    sub = parser.add_subparsers(dest="protocol")
 
-    # ---- connect ----
-    p = sub.add_parser("connect", help="Connect to a remote board")
-    p.add_argument("protocol", choices=["serial", "telnet", "ssh"])
-    p.add_argument("--host", default="")
+    # ---- ssh ----
+    ssh = sub.add_parser("ssh", help="SSH operations")
+    ssh_sub = ssh.add_subparsers(dest="ssh_cmd")
+
+    p = ssh_sub.add_parser("connect", help="Connect via SSH")
+    p.add_argument("--host", required=True)
     p.add_argument("--port", type=int, default=22)
-    p.add_argument("--baudrate", type=int, default=115200)
     p.add_argument("--username", default="")
     p.add_argument("--password", default="")
     p.add_argument("--timeout", type=float, default=30.0)
-    p.set_defaults(func=cmd_connect)
+    p.set_defaults(func=cmd_ssh_connect)
 
-    # ---- exec ----
-    p = sub.add_parser("exec", help="Execute a command")
-    p.add_argument("connection_id", help='e.g. "serial://COM5:22"')
-    p.add_argument("command", help="Shell command to run")
+    p = ssh_sub.add_parser("exec", help="Execute a command")
+    p.add_argument("connection_id")
+    p.add_argument("command")
+    p.add_argument("--timeout", type=float, default=30.0)
+    p.set_defaults(func=cmd_ssh_exec)
+
+    p = ssh_sub.add_parser("upload", help="Upload a file")
+    p.add_argument("connection_id")
+    p.add_argument("local_path")
+    p.add_argument("remote_path")
+    p.add_argument("--timeout", type=float, default=60.0)
+    p.set_defaults(func=cmd_ssh_upload)
+
+    p = ssh_sub.add_parser("download", help="Download a file")
+    p.add_argument("connection_id")
+    p.add_argument("remote_path")
+    p.add_argument("local_path")
+    p.add_argument("--timeout", type=float, default=60.0)
+    p.set_defaults(func=cmd_ssh_download)
+
+    p = ssh_sub.add_parser("disconnect", help="Disconnect SSH")
+    p.add_argument("connection_id")
+    p.set_defaults(func=cmd_ssh_disconnect)
+
+    # ---- serial ----
+    ser = sub.add_parser("serial", help="Serial port operations")
+    ser_sub = ser.add_subparsers(dest="serial_cmd")
+
+    p = ser_sub.add_parser("connect", help="Connect to serial port")
+    p.add_argument("--port", default="/dev/ttyUSB0")
+    p.add_argument("--baudrate", type=int, default=115200)
+    p.add_argument("--timeout", type=float, default=30.0)
+    p.set_defaults(func=cmd_serial_connect)
+
+    p = ser_sub.add_parser("send", help="Send data to serial port")
+    p.add_argument("connection_id")
+    p.add_argument("data")
     p.add_argument("--timeout", type=float, default=10.0)
-    p.set_defaults(func=cmd_exec)
+    p.set_defaults(func=cmd_serial_send)
 
-    # ---- disconnect ----
-    p = sub.add_parser("disconnect", help="Disconnect")
+    p = ser_sub.add_parser("read", help="Read data from serial port")
     p.add_argument("connection_id")
-    p.set_defaults(func=cmd_disconnect)
+    p.add_argument("--timeout", type=float, default=5.0)
+    p.set_defaults(func=cmd_serial_read)
 
-    # ---- state ----
-    p = sub.add_parser("state", help="Check connection state")
+    p = ser_sub.add_parser("disconnect", help="Disconnect serial port")
     p.add_argument("connection_id")
-    p.set_defaults(func=cmd_state)
+    p.set_defaults(func=cmd_serial_disconnect)
 
     args = parser.parse_args()
-    if not args.command:
+    if not hasattr(args, "func"):
         parser.print_help()
         sys.exit(1)
 
