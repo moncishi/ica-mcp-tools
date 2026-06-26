@@ -110,11 +110,39 @@ def _load_docx(path: Path) -> List[Document]:
     """Load a DOCX file using Docx2txtLoader."""
     from langchain_community.document_loaders import Docx2txtLoader
 
-    loader = Docx2txtLoader(str(path))
-    docs = loader.load()
-    for doc in docs:
-        doc.metadata["page"] = None
-    return docs
+    try:
+        loader = Docx2txtLoader(str(path))
+        docs = loader.load()
+        for doc in docs:
+            doc.metadata["page"] = None
+        return docs
+    except Exception:
+        logger.warning("Docx2txtLoader failed for %s, trying text extraction fallback", path.name)
+        # Fallback: try reading as ZIP and extracting document.xml
+        try:
+            import zipfile
+            import xml.etree.ElementTree as ET
+
+            with zipfile.ZipFile(str(path)) as z:
+                xml_content = z.read("word/document.xml")
+                root = ET.fromstring(xml_content)
+                ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+                texts = []
+                for p in root.iter(f"{{{ns['w']}}}p"):
+                    para_text = "".join(
+                        t.text or "" for t in p.iter(f"{{{ns['w']}}}t")
+                    )
+                    if para_text.strip():
+                        texts.append(para_text)
+                content = "\n".join(texts)
+                if content.strip():
+                    return [Document(
+                        page_content=content,
+                        metadata={"source": str(path), "file_type": ".docx", "page": None},
+                    )]
+        except Exception:
+            logger.warning("DOCX fallback extraction also failed for %s", path.name)
+        return []
 
 
 def _load_text(path: Path) -> List[Document]:

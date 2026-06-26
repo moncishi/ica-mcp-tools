@@ -444,3 +444,62 @@ def register(mcp: FastMCP) -> None:
             raise
         except Exception as exc:
             raise ToolError(f"Add files failed: {exc}") from exc
+
+    @mcp.tool(name="kb_delete_document")
+    async def kb_delete_document(
+        collection: str,
+        source: str,
+    ) -> str:
+        """删除知识库中的指定文档及其所有片段。
+
+        Args:
+            collection: 知识库名称
+            source: 文档的源文件路径（绝对路径）
+        """
+        try:
+            store = _get_store()
+            deleted = await asyncio.to_thread(
+                store.delete_by_source, collection, source
+            )
+        except Exception as exc:
+            raise ToolError(f"Delete document failed: {exc}") from exc
+
+        if deleted > 0:
+            return f"Deleted {deleted} chunks for '{source}' in '{collection}'."
+        return f"No chunks found for '{source}' in '{collection}'."
+
+    @mcp.tool(name="kb_update_chunk")
+    async def kb_update_chunk(
+        collection: str,
+        chunk_id: str,
+        new_content: str,
+    ) -> str:
+        """修改知识库中指定片段的内容。
+
+        Args:
+            collection: 知识库名称
+            chunk_id: 片段 ID
+            new_content: 新的片段内容
+        """
+        if not is_ready():
+            raise ToolError("Embedding model not ready — check DASHSCOPE_API_KEY.")
+
+        try:
+            # Re-embed the new content.
+            embeddings = await embed_documents([new_content])
+            store = _get_store()
+
+            def _update():
+                client = store._ensure_client()
+                coll = client.get_collection(collection)
+                coll.update(
+                    ids=[chunk_id],
+                    documents=[new_content],
+                    embeddings=embeddings[0],
+                )
+
+            await asyncio.to_thread(_update)
+        except Exception as exc:
+            raise ToolError(f"Update chunk failed: {exc}") from exc
+
+        return f"Updated chunk '{chunk_id}' in '{collection}'."

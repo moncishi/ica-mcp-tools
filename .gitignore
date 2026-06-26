@@ -40,3 +40,5 @@ config/mcp-server.config.json
 .omc/state/
 .omc/logs/
 .omc/research/
+*/__pycache__
+*/__pycache__

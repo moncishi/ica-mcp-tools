@@ -38,8 +38,8 @@ async def test_kb_tools_have_descriptions():
 
 
 @pytest.mark.asyncio
-async def test_kb_exactly_five_tools():
-    """KB register creates exactly 5 tools."""
+async def test_kb_exactly_seven_tools():
+    """KB register creates exactly 7 tools."""
     from fastmcp import FastMCP
     from mcp_tools.tools.knowledge_base import register
 
@@ -47,4 +47,4 @@ async def test_kb_exactly_five_tools():
     register(mcp)
 
     tools = await mcp.list_tools()
-    assert len(tools) == 5
+    assert len(tools) == 7
