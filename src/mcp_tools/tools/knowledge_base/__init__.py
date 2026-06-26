@@ -99,6 +99,21 @@ def _get_chromadb_data(collection_name: str) -> dict | None:
     return {"documents": documents, "ids": ids, "metadatas": metadatas}
 
 
+def _discover_files(directory: str, extensions: set[str] | None = None) -> list[str]:
+    """List supported files in a directory (non-loading, non-recursive-safe).
+
+    Returns absolute paths sorted alphabetically.
+    """
+    from mcp_tools.tools.knowledge_base.document_loader import SUPPORTED_EXTENSIONS
+
+    base = Path(directory).resolve()
+    exts = extensions or SUPPORTED_EXTENSIONS
+    return sorted(
+        str(p) for p in base.rglob("*")
+        if p.is_file() and p.suffix.lower() in exts
+    )
+
+
 def _file_types_from_list(file_types: list[str] | None) -> set[str] | None:
     """Convert user-supplied file type list to a set of extensions with dots."""
     if not file_types:
@@ -117,6 +132,7 @@ async def _do_ingest(
     """Core ingest logic shared by ingest and add_files.
 
     Skips files whose content hash hasn't changed since last ingest.
+    Hash check happens BEFORE loading/chunking to avoid unnecessary work.
     """
     if not is_ready():
         raise ToolError("Embedding model not ready — check DASHSCOPE_API_KEY.")
@@ -133,33 +149,19 @@ async def _do_ingest(
     if collection == "auto":
         coll_name = target.name if target.is_dir() else target.stem
 
-    # Load documents.
+    # --- Step 1: Discover files and compute hashes BEFORE loading ---
     if target.is_file():
-        docs = load_single_document(str(target))
+        source_files = [str(target)]
     else:
-        docs = load_directory(str(target), file_types=extensions)
+        source_files = _discover_files(str(target), extensions)
 
-    if not docs:
+    if not source_files:
         return f"No supported files found at {path}"
 
-    # Split into chunks.
-    chunks = split_documents(docs)
-    if not chunks:
-        return f"Files found but no content extracted from {path}"
-
-    # Group chunks by source file.
-    chunks_by_source: dict[str, list] = defaultdict(list)
-    for chunk in chunks:
-        src = chunk.metadata.get("source", "")
-        chunks_by_source[src].append(chunk)
-
-    # Compute current hash for each source file (threaded to avoid blocking).
+    # Compute current hash for each file (threaded to avoid blocking).
     current_hashes: dict[str, str] = {}
-    for src in chunks_by_source:
-        if os.path.isfile(src):
-            current_hashes[src] = await asyncio.to_thread(_file_hash, src)
-        else:
-            logger.warning("File not found for hash check: %s", src)
+    for src in source_files:
+        current_hashes[src] = await asyncio.to_thread(_file_hash, src)
 
     logger.info(
         "Hash check: %d files, sources=%s",
@@ -191,10 +193,27 @@ async def _do_ingest(
     if not new_or_changed:
         return f"所有文件未变更，跳过（{skipped} 个文件已是最新）"
 
-    # Collect chunks for new/changed files only.
-    chunks_to_process = []
+    # --- Step 2: Load and split ONLY new/changed files ---
+    docs = []
     for src in new_or_changed:
-        chunks_to_process.extend(chunks_by_source[src])
+        docs.extend(load_single_document(src))
+
+    if not docs:
+        return f"Files found but no content extracted from {path}"
+
+    chunks = split_documents(docs)
+    if not chunks:
+        return f"Files found but no content extracted from {path}"
+
+    # Group chunks by source file.
+    chunks_to_process = []
+    for chunk in chunks:
+        src = chunk.metadata.get("source", "")
+        if src in new_or_changed:
+            chunks_to_process.append(chunk)
+
+    if not chunks_to_process:
+        return f"所有文件未变更，跳过（{skipped} 个文件已是最新）"
 
     # Embed FIRST (before deleting), so if embedding fails, old data survives.
     texts = [c.page_content for c in chunks_to_process]
