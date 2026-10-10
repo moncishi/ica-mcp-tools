@@ -2,7 +2,7 @@
 
 ## Metadata
 - Plan ID: py-rewrite-20260525
-- Spec: `.omc/specs/deep-interview-py-rewrite-20260525.md`
+- Spec: [deep-interview-py-rewrite-20260525.md](./deep-interview-py-rewrite-20260525.md)
 - Source Project: `/home/ubuntu-file/Ai-helper` (TypeScript/Node.js)
 - Created: 2026-05-25
 - Revision: 5 (fix build-backend, ensure_future→create_task, add Phase 0 verifications)
