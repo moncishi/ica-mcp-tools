@@ -139,6 +139,64 @@ async def test_sftp_download(conn, mock_sftp, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_scp_upload_fallback(mock_client, tmp_path):
+    """Upload uses traditional SCP when SFTP is unavailable."""
+    conn = SSHConnection()
+    conn._client = mock_client
+    scp = MagicMock()
+    scp_client = MagicMock()
+    scp_client.return_value.__enter__.return_value = scp
+    local = tmp_path / "test.txt"
+    local.write_text("hello")
+
+    async def _to_thread(fn, *args, **kwargs):
+        return fn()
+
+    with (
+        patch("asyncio.to_thread", side_effect=_to_thread),
+        patch("mcp_tools.tools.remote_board.ssh.SCPClient", scp_client),
+    ):
+        result = await conn.upload(str(local), "/remote/test.txt")
+
+    assert result.bytes_transferred == 5
+    scp_client.assert_called_once_with(
+        mock_client.get_transport.return_value, socket_timeout=30.0
+    )
+    scp.put.assert_called_once_with(
+        str(local), remote_path="/remote/test.txt"
+    )
+
+
+@pytest.mark.asyncio
+async def test_scp_download_fallback(mock_client, tmp_path):
+    """Download uses traditional SCP when SFTP is unavailable."""
+    conn = SSHConnection()
+    conn._client = mock_client
+    scp = MagicMock()
+    scp_client = MagicMock()
+    scp_client.return_value.__enter__.return_value = scp
+    local = tmp_path / "downloaded.txt"
+
+    async def _to_thread(fn, *args, **kwargs):
+        return fn()
+
+    with (
+        patch("asyncio.to_thread", side_effect=_to_thread),
+        patch("mcp_tools.tools.remote_board.ssh.SCPClient", scp_client),
+        patch("os.path.getsize", return_value=1024),
+    ):
+        result = await conn.download("/remote/file.bin", str(local))
+
+    assert result.bytes_transferred == 1024
+    scp_client.assert_called_once_with(
+        mock_client.get_transport.return_value, socket_timeout=30.0
+    )
+    scp.get.assert_called_once_with(
+        "/remote/file.bin", local_path=str(local)
+    )
+
+
+@pytest.mark.asyncio
 async def test_per_connection_lock(conn):
     """Lock exists and is an asyncio.Lock."""
     assert hasattr(conn, "_lock")

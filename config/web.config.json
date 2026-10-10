@@ -1,6 +1,0 @@
-{
-  "web_port": 8080,
-  "mcp_server_url": "http://localhost:3456",
-  "chroma_dir": "D:/knowledge_base/chroma",
-  "static_dir": "web/dist"
-}

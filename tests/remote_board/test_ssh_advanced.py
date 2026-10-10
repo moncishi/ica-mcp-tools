@@ -93,6 +93,44 @@ async def test_connect_handles_failure():
 
 
 @pytest.mark.asyncio
+async def test_connect_without_sftp_enables_scp_fallback():
+    """SSH remains connected when the SFTP subsystem is unavailable."""
+    c = SSHConnection()
+    client = MagicMock()
+    config = ConnectionConfig(
+        protocol="ssh", host="192.168.1.1", port=22,
+        username="root", password="admin",
+    )
+
+    with patch("asyncio.to_thread", new_callable=AsyncMock) as mock_thread:
+        mock_thread.side_effect = [client, RuntimeError("subsystem unavailable")]
+        await c.connect(config)
+
+    assert c._client is client
+    assert c._sftp is None
+
+
+@pytest.mark.asyncio
+async def test_scp_upload_failure_has_protocol_context():
+    c = SSHConnection()
+    c._client = MagicMock()
+    scp = MagicMock()
+    scp.put.side_effect = RuntimeError("remote scp failed")
+    scp_client = MagicMock()
+    scp_client.return_value.__enter__.return_value = scp
+
+    async def _to_thread(fn, *args, **kwargs):
+        return fn()
+
+    with (
+        patch("asyncio.to_thread", side_effect=_to_thread),
+        patch("mcp_tools.tools.remote_board.ssh.SCPClient", scp_client),
+        pytest.raises(RuntimeError, match="SCP upload failed: remote scp failed"),
+    ):
+        await c.upload("/local", "/remote")
+
+
+@pytest.mark.asyncio
 async def test_execute_timeout(conn):
     """execute handles timeout/error gracefully."""
     conn._client.exec_command = MagicMock(side_effect=RuntimeError("timeout"))

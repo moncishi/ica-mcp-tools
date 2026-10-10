@@ -7,6 +7,7 @@ Tools:
     - ``ssh_execute``
     - ``ssh_upload``
     - ``ssh_download``
+    - ``ssh_relay_upload``
   Serial:
     - ``serial_connect``
     - ``serial_disconnect``
@@ -132,11 +133,15 @@ def register(mcp: FastMCP) -> None:
         local_path: str,
         remote_path: str,
     ) -> str:
-        """Upload a file to the remote board via SFTP.
+        """Upload a file located on the Windows MCP server host.
+
+        Uses SFTP with traditional SCP fallback. Paths are resolved on the
+        MCP server host, not on the caller host. For an Ubuntu caller path
+        such as ``/home/...``, use ``ssh_relay_upload`` instead.
 
         Args:
             connection_id: Active SSH connection ID.
-            local_path: Path on the local machine.
+            local_path: Path on the machine running this MCP server.
             remote_path: Destination path on the remote board.
         """
         conn = get_connection(connection_id)
@@ -159,12 +164,15 @@ def register(mcp: FastMCP) -> None:
         remote_path: str,
         local_path: str,
     ) -> str:
-        """Download a file from the remote board via SFTP.
+        """Download a file onto the Windows MCP server host.
+
+        Uses SFTP with traditional SCP fallback. Paths are resolved on the
+        MCP server host, not on the caller host.
 
         Args:
             connection_id: Active SSH connection ID.
             remote_path: Path on the remote board.
-            local_path: Destination on the local machine.
+            local_path: Destination on the machine running this MCP server.
         """
         conn = get_connection(connection_id)
         if conn is None:
@@ -179,6 +187,44 @@ def register(mcp: FastMCP) -> None:
             f"Downloaded {result.bytes_transferred} bytes "
             f"in {result.duration_ms:.0f} ms"
         )
+
+    @mcp.tool(name="ssh_relay_upload")
+    async def ssh_relay_upload(
+        connection_id: str,
+        source_host: str,
+        source_username: str,
+        source_path: str,
+        remote_path: str,
+        source_password: str = "",
+        source_port: int = 22,
+        timeout_s: float = 60.0,
+    ) -> dict:
+        """Relay a file from an Ubuntu SSH host to the connected ARM target.
+
+        The Windows MCP server pulls ``source_path`` from Ubuntu using
+        traditional SCP, stores it only in a temporary directory, then uploads
+        it through the active ARM ``connection_id``. The temporary copy is
+        always deleted. Source credentials are used only for this call.
+        """
+        conn = get_connection(connection_id)
+        if conn is None:
+            raise ToolError(f"No active connection: {connection_id}")
+
+        from mcp_tools.tools.remote_board.relay import relay_upload
+
+        try:
+            return await relay_upload(
+                conn,
+                source_host=source_host,
+                source_port=source_port,
+                source_username=source_username,
+                source_password=source_password,
+                source_path=source_path,
+                target_path=remote_path,
+                timeout=timeout_s,
+            )
+        except Exception as exc:
+            raise ToolError(f"SSH relay upload failed: {exc}") from exc
 
     # ------------------------------------------------------------------ #
     #  Serial tools

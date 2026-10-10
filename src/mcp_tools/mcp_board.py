@@ -6,25 +6,25 @@ Sub-agents invoke this via bash — no MCP tool inheritance needed.
 
 Usage:
     # SSH
-    python3 mcp_board.py ssh connect --host 192.168.1.1 --username root --password pw
-    python3 mcp_board.py ssh exec <connection_id> "ls"
-    python3 mcp_board.py ssh upload <connection_id> /local/file /remote/file
-    python3 mcp_board.py ssh download <connection_id> /remote/file /local/file
-    python3 mcp_board.py ssh disconnect <connection_id>
+    python3 -m mcp_tools.mcp_board ssh connect --host 192.168.1.1 --username root --password pw
+    python3 -m mcp_tools.mcp_board ssh exec <connection_id> "ls"
+    python3 -m mcp_tools.mcp_board ssh upload <connection_id> /local/file /remote/file
+    python3 -m mcp_tools.mcp_board ssh download <connection_id> /remote/file /local/file
+    python3 -m mcp_tools.mcp_board ssh disconnect <connection_id>
 
     # Serial
-    python3 mcp_board.py serial connect --port /dev/ttyUSB0 --baudrate 115200
-    python3 mcp_board.py serial send <connection_id> "ls\n"
-    python3 mcp_board.py serial read <connection_id> --timeout 5
-    python3 mcp_board.py serial disconnect <connection_id>
+    python3 -m mcp_tools.mcp_board serial connect --port /dev/ttyUSB0 --baudrate 115200
+    python3 -m mcp_tools.mcp_board serial send <connection_id> "ls\n"
+    python3 -m mcp_tools.mcp_board serial read <connection_id> --timeout 5
+    python3 -m mcp_tools.mcp_board serial disconnect <connection_id>
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
-import argparse
 from typing import Any
 
 import httpx

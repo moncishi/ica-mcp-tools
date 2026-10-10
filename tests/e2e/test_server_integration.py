@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -10,24 +10,19 @@ import pytest
 @pytest.mark.asyncio
 async def test_server_create_and_list_tools():
     """create_app returns an app with built-in tools listable."""
-    from mcp_tools.server import create_app
     from mcp_tools.config import AppConfig
+    from mcp_tools.server import create_app
 
     with (
-        patch("mcp_tools.server._load_embedding_model", new_callable=AsyncMock) as mock_embed,
         patch("mcp_tools.server._discover_plugins") as mock_plugins,
-        patch("mcp_tools.tools.knowledge_base.embedding.is_ready", return_value=True),
     ):
-        mock_embed.return_value = None
         app = create_app(AppConfig(port=3456))
 
     # The lifespan won't run unless the server is started,
     # but tools should be registered during lifespan.
     # We can manually register to test.
     from mcp_tools.tools import remote_board as rb_tools
-    from mcp_tools.tools import knowledge_base as kb_tools
     rb_tools.register(app)
-    kb_tools.register(app)
 
     tools = await app.list_tools()
     tool_names = [t.name for t in tools]
@@ -35,8 +30,6 @@ async def test_server_create_and_list_tools():
     assert "ssh_execute" in tool_names
     assert "serial_connect" in tool_names
     assert "serial_send" in tool_names
-    assert "kb_ingest" in tool_names
-    assert "kb_query" in tool_names
 
 
 @pytest.mark.asyncio

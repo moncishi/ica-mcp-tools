@@ -32,7 +32,7 @@ def mock_mcp():
 
 
 def test_register_tool_count():
-    """register() adds 9 tools (5 SSH + 4 Serial)."""
+    """register() adds SSH, relay, and Serial tools."""
     from fastmcp import FastMCP
     from mcp_tools.tools.remote_board import register
 
@@ -51,5 +51,6 @@ def test_register_tool_count():
         "ssh_disconnect",
         "ssh_download",
         "ssh_execute",
+        "ssh_relay_upload",
         "ssh_upload",
     ]

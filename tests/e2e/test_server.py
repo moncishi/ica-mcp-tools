@@ -7,12 +7,8 @@ Verifies:
 
 from __future__ import annotations
 
-import asyncio
-import json
-import os
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -94,19 +90,12 @@ async def test_unknown_tool_returns_error(app):
 async def test_create_app_has_ping_tool():
     """create_app registers the ping tool."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-    from mcp_tools.server import create_app
     from mcp_tools.config import AppConfig
+    from mcp_tools.server import create_app
 
-    # Mock embedding load to avoid model download.
-    with patch(
-        "mcp_tools.server._load_embedding_model", new_callable=AsyncMock
-    ) as mock_load:
-        mock_load.return_value = None
-        app = create_app(AppConfig(port=3456))
+    app = create_app(AppConfig(port=3456))
 
-    # In a real lifespan the embedding task would run, but for the
-    # factory test we check the app was created.
-    assert app.name == "mcp-tool-collection"
+    assert app.name == "ica-mcp-tools"
 
 
 @pytest.mark.asyncio

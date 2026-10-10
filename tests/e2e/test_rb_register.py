@@ -25,5 +25,6 @@ async def test_rb_register_tools():
         "ssh_disconnect",
         "ssh_download",
         "ssh_execute",
+        "ssh_relay_upload",
         "ssh_upload",
     ]
