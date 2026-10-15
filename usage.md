@@ -18,9 +18,23 @@ pip install -e '.[dev]' -i https://pypi.tuna.tsinghua.edu.cn/simple
 ```json
 {
   "port": 3456,
-  "plugin_scan_path": "./extensions/"
+  "plugin_scan_path": "./extensions/",
+  "token": "",
+  "work_dir": "D:\\ica-mcp",
+  "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
+  "server_host": "172.21.53.68",
+  "server_user": "gryphon",
+  "serial_rx_max_mb": 1,
+  "serial_default_baud": 115200,
+  "tunnel_forwards": [
+    {"local_port": 19400, "target_host": "192.168.1.1", "target_port": 22},
+    {"local_port": 19200, "target_host": "192.168.1.1", "target_port": 23}
+  ],
+  "reconnect_interval_s": 15
 }
 ```
+
+`token` 非空时，所有 HTTP 请求必须携带请求头 `X-MCP-Token: <token>`，否则返回 401。
 
 ### 1.3 启动服务器
 
@@ -82,23 +96,53 @@ ssh_disconnect(connection_id="ssh://192.168.1.20:22")
 
 | 工具名 | 功能 |
 |--------|------|
-| `serial_connect` | 打开串口并返回 `connection_id` |
-| `serial_disconnect` | 关闭串口 |
-| `serial_send` | 向串口写入 UTF-8 文本，不等待响应 |
-| `serial_read` | 在指定超时时间内读取串口缓冲区 |
+| `serial_status` | 查询串口状态（是否存在、是否被占用），用于刷机前检查 |
+| `serial_connect` | 打开串口并返回 `connection_id`；可带 `capture_file` 让全程原始输出落盘（路径必须在 `work_dir` 内） |
+| `serial_disconnect` | 关闭串口并结束后台线程 |
+| `serial_expect_send` | **等提示符 → 发命令 → 等响应标志**，一次调用完成一轮 U-Boot 交互 |
+| `serial_send` | 向串口写入文本（支持 `\xNN` 转义），不等待响应 |
+| `serial_read` | 取走并清空累计收到的数据（读线程全程在采集） |
+
+串口连接后即启动读线程（数据持续进内存缓冲并镜像到 `capture_file`）、掉线监控线程（每秒探测端口，拔线即报错）。
 
 ```
-# 打开串口
-serial_connect(port="/dev/ttyUSB0", baudrate=115200)
-# → connection_id: "serial:///dev/ttyUSB0:115200"
+# 刷机前检查串口是否空闲
+serial_status(port="COM3")
+# → {"port": "COM3", "exists": true, "in_use": false, "error": ""}
 
-# 写入命令（显式两阶段：先 send，再 read）
-serial_send(connection_id="serial:///dev/ttyUSB0:115200", text="help\n")
-serial_read(connection_id="serial:///dev/ttyUSB0:115200", timeout=5)
+# 打开串口（全程日志落盘到 work_dir\logs\flash.log）
+serial_connect(port="COM3", baudrate=115200, capture_file="logs/flash.log")
+# → connection_id: "serial://COM3:115200"
+
+# U-Boot 交互：等提示符 → 发命令 → 等响应，一次调用
+serial_expect_send(
+    connection_id="serial://COM3:115200",
+    pre_pattern="WA7220-G #",
+    send_data="tftp wa7220-g_nand.bin\r\n",
+    post_pattern="re:Load address|Bytes received",
+    timeout_s=180,
+)
+# → {"pre_matched": true, "post_matched": true, "matched_text": "...", "timed_out": false}
+
+# 裸读一段输出（取走即清）
+serial_read(connection_id="serial://COM3:115200", timeout_s=5)
 
 # 关闭
-serial_disconnect(connection_id="serial:///dev/ttyUSB0:115200")
+serial_disconnect(connection_id="serial://COM3:115200")
 ```
+
+`pre_pattern` 超时不会发送任何数据；`post_pattern` 超时会返回已发送状态；设备掉线立即报错而非等待超时。`pre_pattern`/`post_pattern` 以 `re:` 开头时按正则解释，否则按字面匹配。
+
+### 2.3 文件与 TFTP 工具（`extensions/sc_board` 插件）
+
+| 工具名 | 功能 |
+|--------|------|
+| `file_pull` | 从构建服务器 scp 拉取编译产物到 `work_dir`（即 TFTP 根），返回 `size`/`sha256`/`local_path` |
+| `tftp_control` | `start`/`stop`/`status` 控制 TFTPD32，默认服务 `work_dir` |
+| `tunnel_control` | `start`/`stop`/`status` 管理 SSH 反向隧道：把 DUT 端口映射为 build server 上的 `127.0.0.1:<local_port>`；`start` 需要 `password`（仅内存，不落盘），看门狗每 `reconnect_interval_s` 秒检测掉线自动重连 |
+| `file_get` | 读取 `work_dir` 下文件（如串口日志）并以 base64 回传 |
+
+三个工具的路径参数都必须落在 `work_dir` 内，`..` 穿越与外部绝对路径会被拒绝。`file_pull` 的 `password` 仅本次调用使用，不落盘。
 
 ---
 
@@ -109,14 +153,35 @@ serial_disconnect(connection_id="serial:///dev/ttyUSB0:115200")
 ```json
 {
   "port": 3456,
-  "plugin_scan_path": "./extensions/"
+  "plugin_scan_path": "./extensions/",
+  "token": "",
+  "work_dir": "D:\\ica-mcp",
+  "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
+  "server_host": "172.21.53.68",
+  "server_user": "gryphon",
+  "serial_rx_max_mb": 1,
+  "serial_default_baud": 115200,
+  "tunnel_forwards": [
+    {"local_port": 19400, "target_host": "192.168.1.1", "target_port": 22},
+    {"local_port": 19200, "target_host": "192.168.1.1", "target_port": 23}
+  ],
+  "reconnect_interval_s": 15
 }
 ```
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `port` | int | 3456 | 服务器监听端口 |
-| `plugin_scan_path` | string | "./extensions/" | 插件扫描目录 |
+| `plugin_scan_path` | string | `"./extensions/"` | 插件扫描目录 |
+| `token` | string | `""` | HTTP 鉴权令牌；空 = 不鉴权，请求头用 `X-MCP-Token` |
+| `work_dir` | string | `D:\ica-mcp` | 唯一交换目录：固件、串口日志，也是 TFTP 根目录 |
+| `tftpd32_dir` | string | `D:\004.software\tftpd客户服务端` | `tftpd32.exe` 与 `Tftpd32.ini` 所在目录 |
+| `server_host` | string | `172.21.53.68` | `file_pull` 的 scp 源主机 |
+| `server_user` | string | `gryphon` | `file_pull` 的 scp 用户名 |
+| `serial_rx_max_mb` | int | 1 | 串口接收缓冲上限（MB，超限丢最老字节） |
+| `serial_default_baud` | int | 115200 | `serial_connect` 未指定波特率时使用 |
+| `tunnel_forwards` | array | `[]` | 反向隧道转发表：每项 `{"local_port", "target_host", "target_port"}`，服务器上 `127.0.0.1:<local_port>` → DUT `<target_host>:<target_port>` |
+| `reconnect_interval_s` | int | 15 | 隧道看门狗检测间隔（秒） |
 
 配置文件不存在时全部使用代码内默认值。
 
@@ -148,6 +213,16 @@ httpx.ConnectError
 
 ### 5.2 串口读取为空
 
-**原因**：`serial_send` 只写入不等待响应，需要显式调用 `serial_read`
+**原因**：`serial_read` 是「取走即清」——返回的是自上次读取以来累计的数据；这段时间设备没有输出时返回 `(no data)`
 
-**解决**：发送后调用 `serial_read`，并留出足够的 `timeout`
+**解决**：优先用 `serial_expect_send`（等→发→等 一次完成）；确需裸读时加大 `timeout_s`。设备掉线会直接报 `disconnected`，而不是等超时
+
+### 5.3 请求返回 401
+
+```
+HTTP_ERROR: 401 — {"error":"unauthorized"}
+```
+
+**原因**：服务端 `config.token` 非空，但请求未携带（或携带了错误的）`X-MCP-Token` 头
+
+**解决**：设置环境变量 `MCP_TOKEN=<token>`（`mcp_board.py` 会自动带上），MCP 客户端配置中添加同名请求头，并核对配置文件里的 `token`

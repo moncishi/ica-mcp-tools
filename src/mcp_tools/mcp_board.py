@@ -29,7 +29,9 @@ from typing import Any
 
 import httpx
 
-MCP_URL = os.environ.get("MCP_URL", "http://192.168.1.10:3456/mcp")
+MCP_URL = os.environ.get("MCP_URL", "http://127.0.0.1:3456/mcp")
+# Server token, required when the server config sets a non-empty `token`.
+MCP_TOKEN = os.environ.get("MCP_TOKEN", "")
 
 
 # ---------------------------------------------------------------------------
@@ -60,10 +62,13 @@ def _call_tool(name: str, arguments: dict[str, Any], timeout: float = 60.0) -> s
 
     try:
         with httpx.Client() as client:
+            headers = {"Accept": "application/json, text/event-stream"}
+            if MCP_TOKEN:
+                headers["X-MCP-Token"] = MCP_TOKEN
             resp = client.post(
                 MCP_URL,
                 json=payload,
-                headers={"Accept": "application/json, text/event-stream"},
+                headers=headers,
                 timeout=timeout,
             )
             resp.raise_for_status()

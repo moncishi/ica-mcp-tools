@@ -13,6 +13,45 @@ import paramiko
 from scp import SCPClient
 
 
+def pull_from_source(
+    *,
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    source_path: str,
+    local_path: str,
+    timeout: float,
+) -> tuple[int, str, str]:
+    """SCP ``source_path`` off an SSH host into ``local_path`` (blocking).
+
+    Shared by ``ssh_relay_upload`` and the ``file_pull`` extension tool.
+    Returns ``(size_bytes, md5_hex, sha256_hex)``. Runs in a thread — never
+    call it directly from the event loop.
+    """
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    try:
+        client.connect(
+            hostname=host,
+            port=port,
+            username=username,
+            password=password or None,
+            timeout=timeout,
+            look_for_keys=not bool(password),
+            allow_agent=not bool(password),
+        )
+        transport = client.get_transport()
+        if transport is None:
+            raise RuntimeError("SSH transport is not available")
+        with SCPClient(transport, socket_timeout=timeout) as scp:
+            scp.get(source_path, local_path=local_path)
+    finally:
+        client.close()
+
+    return os.path.getsize(local_path), _hash_file(local_path, "md5"), _hash_file(local_path, "sha256")
+
+
 async def relay_upload(
     target_connection: Any,
     *,
@@ -41,33 +80,19 @@ async def relay_upload(
     with tempfile.TemporaryDirectory(prefix="ica-mcp-relay-") as temp_dir:
         local_path = os.path.join(temp_dir, "payload")
 
-        def _pull_from_source() -> None:
-            client = paramiko.SSHClient()
-            client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-            try:
-                client.connect(
-                    hostname=source_host,
-                    port=source_port,
-                    username=source_username,
-                    password=source_password or None,
-                    timeout=timeout,
-                    look_for_keys=not bool(source_password),
-                    allow_agent=not bool(source_password),
-                )
-                transport = client.get_transport()
-                if transport is None:
-                    raise RuntimeError("Ubuntu SSH transport is not available")
-                with SCPClient(transport, socket_timeout=timeout) as scp:
-                    scp.get(source_path, local_path=local_path)
-            finally:
-                client.close()
-
         pull_started = time.monotonic()
-        await asyncio.to_thread(_pull_from_source)
+        size, md5, sha256 = await asyncio.to_thread(
+            pull_from_source,
+            host=source_host,
+            port=source_port,
+            username=source_username,
+            password=source_password,
+            source_path=source_path,
+            local_path=local_path,
+            timeout=timeout,
+        )
         pull_duration_ms = (time.monotonic() - pull_started) * 1000
 
-        size = os.path.getsize(local_path)
-        sha256 = _sha256_file(local_path)
         target_result = await target_connection.upload(local_path, target_path)
         if target_result.bytes_transferred != size:
             raise RuntimeError(
@@ -77,6 +102,7 @@ async def relay_upload(
 
         return {
             "bytes_transferred": size,
+            "md5": md5,
             "sha256": sha256,
             "source_pull_duration_ms": pull_duration_ms,
             "target_upload_duration_ms": target_result.duration_ms,
@@ -84,8 +110,8 @@ async def relay_upload(
         }
 
 
-def _sha256_file(path: str) -> str:
-    digest = hashlib.sha256()
+def _hash_file(path: str, algorithm: str) -> str:
+    digest = hashlib.new(algorithm)
     with open(path, "rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)

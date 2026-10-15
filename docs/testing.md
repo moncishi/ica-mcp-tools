@@ -24,9 +24,10 @@ ruff check .
 
 ## 现状与约定
 
-- 83 tests across `tests/`, `tests/remote_board/`, `tests/e2e/`
+- 147 tests across `tests/`, `tests/remote_board/`, `tests/e2e/`
 - `pytest-asyncio` with `asyncio_mode = "auto"` — no `@pytest.mark.asyncio` decorator needed (but present in some tests)
-- E2E tests (`tests/e2e/`) verify FastMCP 3.x contract: `ToolError` → `isError=True`, stateless multi-call, unknown tool → `NotFoundError`
-- Remote board tests mock the transport layer (paramiko, pyserial)
+- E2E tests (`tests/e2e/`) verify FastMCP 3.x contract: `ToolError` → `isError=True`, stateless multi-call, unknown tool → `NotFoundError`；另含 token 中间件（`test_auth.py`）与 `sc_board` 插件（`test_sc_board.py`）
+- Remote board tests mock the transport layer (paramiko, pyserial)；串口新引擎（buffer/expect/读线程）见 `test_serial_expect.py`
+- GUI 纯函数测试（配置合并/SSE 解析/端口探测，无 Tk 窗口）见 `tests/test_gui.py`
 - 新增测试放 `tests/`（单元）或 `tests/remote_board/`、`tests/e2e/`（分层见上）；硬件相关一律 mock 传输层，不接真实设备
-- 提交前基线：`pytest` 全绿（83 passed）+ `ruff check src tests` 无本次改动引入的告警
+- 提交前基线：`pytest` 全绿（147 passed）+ `ruff check src tests` 无本次改动引入的告警

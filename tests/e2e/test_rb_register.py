@@ -19,8 +19,10 @@ async def test_rb_register_tools():
     assert names == [
         "serial_connect",
         "serial_disconnect",
+        "serial_expect_send",
         "serial_read",
         "serial_send",
+        "serial_status",
         "ssh_connect",
         "ssh_disconnect",
         "ssh_download",

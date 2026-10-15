@@ -112,3 +112,46 @@ async def test_tool_error_contract():
         raise ToolError("test error message")
     except ToolError as e:
         assert "test error message" in str(e)
+
+
+def test_main_disables_uvicorn_logging_without_stderr(monkeypatch):
+    """Windowed exe: sys.stderr is None → uvicorn log_config must be None.
+
+    uvicorn's default formatter calls stream.isatty() and crashes when
+    stderr is None (frozen --noconsole process).  Regression guard.
+    """
+    import uvicorn
+
+    from mcp_tools import server
+
+    captured: dict = {}
+
+    def fake_run(app, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(server.uvicorn, "run", fake_run)
+    monkeypatch.setattr(server, "load_config", lambda: server.AppConfig(port=3456))
+    monkeypatch.setattr(sys, "stderr", None)
+
+    server.main()
+
+    assert captured["log_config"] is None
+
+
+def test_main_keeps_uvicorn_logging_with_stderr(monkeypatch):
+    """Normal console: default uvicorn LOGGING_CONFIG is preserved."""
+    import uvicorn
+
+    from mcp_tools import server
+
+    captured: dict = {}
+
+    def fake_run(app, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(server.uvicorn, "run", fake_run)
+    monkeypatch.setattr(server, "load_config", lambda: server.AppConfig(port=3456))
+
+    server.main()
+
+    assert captured["log_config"] == uvicorn.config.LOGGING_CONFIG

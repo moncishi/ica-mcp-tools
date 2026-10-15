@@ -21,8 +21,6 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-文本分块器使用 `tiktoken` 计算 token 数；依赖未安装或编码词表在离线环境中不可用时，会使用内置的近似计数器降级运行。
-
 ## 配置
 
 服务默认读取 `config/mcp-server.config.json`。配置文件不存在时使用代码内默认值。
@@ -30,9 +28,23 @@ pip install -e ".[dev]"
 ```json
 {
   "port": 3456,
-  "plugin_scan_path": "./extensions/"
+  "plugin_scan_path": "./extensions/",
+  "token": "",
+  "work_dir": "D:\\ica-mcp",
+  "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
+  "server_host": "172.21.53.68",
+  "server_user": "gryphon",
+  "serial_rx_max_mb": 1,
+  "serial_default_baud": 115200,
+  "tunnel_forwards": [
+    {"local_port": 19400, "target_host": "192.168.1.1", "target_port": 22},
+    {"local_port": 19200, "target_host": "192.168.1.1", "target_port": 23}
+  ],
+  "reconnect_interval_s": 15
 }
 ```
+
+`token` 非空时每个 HTTP 请求都必须带 `X-MCP-Token` 头，否则 401。字段说明见 [usage.md](../usage.md) 的配置参考。
 
 ## 启动 MCP 服务
 
@@ -98,12 +110,25 @@ Windows MCP 会通过传统 SCP 将文件拉到临时目录，再通过目标连
 
 | 工具 | 功能 |
 | --- | --- |
-| `serial_connect` | 打开串口并返回 `connection_id` |
-| `serial_disconnect` | 关闭串口 |
-| `serial_send` | 向串口写入 UTF-8 文本，不等待响应 |
-| `serial_read` | 在指定超时时间内读取串口缓冲区 |
+| `serial_connect` | 打开串口并返回 `connection_id`，可指定 `capture_file` 全程落盘 |
+| `serial_disconnect` | 关闭串口并结束后台线程 |
+| `serial_status` | 探测串口是否存在、是否被占用（刷机前检查） |
+| `serial_expect_send` | 等提示符 → 发命令 → 等响应标志，一次调用完成 U-Boot 交互 |
+| `serial_send` | 向串口写入文本（支持 `\xNN` 转义），不等待响应 |
+| `serial_read` | 取走并清空累计收到的数据 |
 
-串口交互采用显式的 `serial_send` / `serial_read` 两阶段流程，便于 MCP 客户端控制等待时机。
+连接后读线程持续采集（同时写入 `capture_file`），监控线程每秒探测端口、拔线立即报错。既可用 `serial_expect_send` 一步到位，也可用显式的 `serial_send` / `serial_read` 两阶段流程自行控制时机。
+
+### 文件与 TFTP（`extensions/sc_board` 插件）
+
+| 工具 | 功能 |
+| --- | --- |
+| `file_pull` | 从构建服务器 scp 拉取产物到 `work_dir`（TFTP 根），返回 sha256 |
+| `tftp_control` | start / stop / status 控制 TFTPD32 |
+| `tunnel_control` | start / stop / status 管理 SSH 反向隧道（DUT 端口映射到服务器 `127.0.0.1`，看门狗自动重连） |
+| `file_get` | 读取 `work_dir` 下文件（串口日志等）并 base64 回传 |
+
+三者的路径参数都限制在 `work_dir` 内，拒绝 `..` 穿越。
 
 ## 板卡命令行包装器
 
@@ -174,8 +199,10 @@ def register(mcp: FastMCP) -> None:
 | [architecture.md](./architecture.md) | 架构基线：拓扑、模块职责、数据流 | 架构与模块职责 |
 | [testing.md](./testing.md) | 测试体系：怎么跑、怎么写、mock/E2E 约定 | 测试体系与基线 |
 | `usage.md`（仓库根） | 详细使用指南（快速开始、工具、配置、排障） | 分步骤操作细节 |
+| `MCP-TOOLS.md`（仓库根） | 全部 MCP 工具的参数级参考（连接 ID、work_dir、刷机调用序列） | 工具参数与返回值细节 |
 | [py-rewrite-plan.md](./py-rewrite-plan.md) | 历史归档：项目起源实施计划 | 无（只读历史） |
 | [deep-interview-py-rewrite-20260525.md](./deep-interview-py-rewrite-20260525.md) | 历史归档：起源需求访谈纪要 | 无（只读历史） |
+| [langchain-官方文档阅读.docx](./langchain-官方文档阅读.docx) | 外部参考：LangChain 官方文档阅读笔记（与本项目无关） | 无 |
 
 各文档的角色、入库属性与更新时机见 `.agents/sort-out.config.txt`。
 

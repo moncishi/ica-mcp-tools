@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -30,24 +30,14 @@ async def test_send_not_connected():
 
 @pytest.mark.asyncio
 async def test_recv_collects_data():
-    """recv reads until timeout."""
+    """recv reads the reader-thread buffer (take-and-clear)."""
     c = SerialConnection()
     c._ser = MagicMock()
     c._ser.is_open = True
-    c._ser.read.return_value = b"hello"
+    c._rx_buffer.extend(b"hello")
 
-    import time
-    call_count = [0]
-
-    def _monotonic():
-        call_count[0] += 1
-        if call_count[0] <= 3:
-            return 0.0
-        return 100.0
-
-    with patch("time.monotonic", side_effect=_monotonic):
-        data = await c.recv(timeout=0.5)
-    assert b"hello" in data
+    data = await c.recv(timeout=0.5)
+    assert data == b"hello"
 
 
 @pytest.mark.asyncio

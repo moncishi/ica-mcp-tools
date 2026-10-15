@@ -12,23 +12,40 @@ Tools:
     - ``serial_connect``
     - ``serial_disconnect``
     - ``serial_send``
+    - ``serial_expect_send``
     - ``serial_read``
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import os
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
+from mcp_tools.config import get_config
 from mcp_tools.tools.remote_board.protocol import (
     ConnectionConfig,
     get_connection,
+    remove_connection,
     save_connection,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _serial_conn(connection_id: str):
+    """Return the serial connection or raise a ToolError."""
+    from mcp_tools.tools.remote_board.serial import SerialConnection
+
+    conn = get_connection(connection_id)
+    if conn is None:
+        raise ToolError(f"No active connection: {connection_id}")
+    if not isinstance(conn, SerialConnection):
+        raise ToolError(f"Not a serial connection: {connection_id}")
+    return conn
 
 
 def register(mcp: FastMCP) -> None:
@@ -93,6 +110,7 @@ def register(mcp: FastMCP) -> None:
         except Exception as exc:
             raise ToolError(f"Disconnect failed: {exc}") from exc
 
+        remove_connection(connection_id)
         logger.info("SSH disconnected: %s", connection_id)
         return f"Disconnected: {connection_id}"
 
@@ -230,26 +248,77 @@ def register(mcp: FastMCP) -> None:
     #  Serial tools
     # ------------------------------------------------------------------ #
 
+    @mcp.tool(name="serial_status")
+    async def serial_status(port: str) -> dict:
+        """Probe whether a serial port exists and whether it is currently in use."""
+        import serial
+
+        ports = [
+            getattr(item, "device", str(item))
+            for item in serial.tools.list_ports.comports()
+        ]
+        normalized = os.path.normcase(port)
+        exists = any(os.path.normcase(p) == normalized for p in ports)
+
+        if not exists:
+            return {"port": port, "exists": False, "in_use": False, "error": "port not found"}
+
+        error = ""
+        in_use = False
+        try:
+            ser = serial.Serial(port, timeout=1)
+            try:
+                ser.close()
+            except Exception:
+                pass
+        except PermissionError as exc:
+            in_use = True
+            error = str(exc)
+        except FileNotFoundError as exc:
+            exists = False
+            in_use = False
+            error = str(exc)
+        except OSError as exc:
+            in_use = True
+            error = str(exc)
+        except Exception as exc:
+            error = str(exc)
+
+        return {"port": port, "exists": exists, "in_use": in_use, "error": error}
+
     @mcp.tool(name="serial_connect")
     async def serial_connect(
-        port: str = "/dev/ttyUSB0",
-        baudrate: int = 115200,
-        timeout: float = 30.0,
+        port: str,
+        baudrate: int = 0,
+        capture_file: str = "",
     ) -> str:
-        """Open a serial port connection.
+        """Open a serial port session (reader + drop monitor start here).
 
         Args:
-            port: Serial port device path (e.g. ``/dev/ttyUSB0``, ``COM5``).
-            baudrate: Baud rate (default 115200).
-            timeout: Read/write timeout in seconds.
+            port: Serial port device path (e.g. ``COM3``, ``/dev/ttyUSB0``).
+            baudrate: Baud rate; ``0`` uses the server default
+                (``serial_default_baud``, 115200).
+            capture_file: Optional file that receives the full raw RX stream.
+                Must live inside the server work dir (``work_dir``); relative
+                names such as ``logs/flash.log`` are resolved against it.
         """
         from mcp_tools.tools.remote_board.serial import SerialConnection
+
+        cfg = get_config()
+        baud = baudrate or cfg.serial_default_baud
+
+        if capture_file:
+            try:
+                capture_file = str(cfg.resolve_in_work_dir(capture_file))
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
 
         config = ConnectionConfig(
             protocol="serial",
             host=port,
-            baudrate=baudrate,
-            timeout=timeout,
+            baudrate=baud,
+            capture_file=capture_file,
+            extra={"rx_max_bytes": cfg.serial_rx_max_mb * 1024 * 1024},
         )
 
         conn = SerialConnection()
@@ -258,7 +327,7 @@ def register(mcp: FastMCP) -> None:
         except Exception as exc:
             raise ToolError(f"Serial connection failed: {exc}") from exc
 
-        cid = f"serial://{port}:{baudrate}"
+        cid = f"serial://{port}:{baud}"
         save_connection(cid, conn)
         logger.info("Serial connected: %s", cid)
         return f"Connected: {cid}"
@@ -279,6 +348,7 @@ def register(mcp: FastMCP) -> None:
         except Exception as exc:
             raise ToolError(f"Disconnect failed: {exc}") from exc
 
+        remove_connection(connection_id)
         logger.info("Serial disconnected: %s", connection_id)
         return f"Disconnected: {connection_id}"
 
@@ -293,39 +363,90 @@ def register(mcp: FastMCP) -> None:
 
         Args:
             connection_id: Active serial connection ID.
-            data: String data to write (will be UTF-8 encoded).
+            data: Text to write; ``\\xNN`` escapes are expanded
+                (e.g. ``"\\x03"`` sends Ctrl+C).
         """
-        conn = get_connection(connection_id)
-        if conn is None:
-            raise ToolError(f"No active connection: {connection_id}")
+        conn = _serial_conn(connection_id)
 
         try:
-            await conn.send(data.encode("utf-8"))
+            # conn._lock serializes port access: concurrent MCP calls must
+            # not interleave expect/send/read sequences on one serial port.
+            async with conn._lock:
+                written = await asyncio.to_thread(conn.send_text, data)
+        except RuntimeError as exc:
+            raise ToolError(str(exc)) from exc
         except Exception as exc:
             raise ToolError(f"Send failed: {exc}") from exc
 
-        return f"Sent {len(data)} bytes"
+        return f"Sent {written} bytes"
+
+    @mcp.tool(name="serial_expect_send")
+    async def serial_expect_send(
+        connection_id: str,
+        pre_pattern: str = "",
+        send_data: str = "",
+        post_pattern: str = "",
+        timeout_s: float = 10.0,
+    ) -> dict:
+        """Wait for a prompt, send a command, wait for its response — one call.
+
+        This is the U-Boot interaction primitive: every step of a flashing
+        script is "expect → send → expect".  Old output is consumed line by
+        line while waiting, so a chatty device cannot stall the session.
+
+        Args:
+            connection_id: Active serial connection ID.
+            pre_pattern: Text (or ``re:<regex>``) to wait for *before* sending.
+                Empty = send immediately.  A pre-timeout skips the send.
+            send_data: Payload to write; ``\\xNN`` escapes are expanded.
+                Empty = wait only.
+            post_pattern: Text (or ``re:<regex>``) to wait for after sending.
+                Empty = nothing to wait for.
+            timeout_s: Timeout applied to each wait phase.
+
+        Returns:
+            ``{"pre_matched", "post_matched", "matched_text", "timed_out"}``.
+            Untaken phases report ``True``; ``timed_out`` only turns ``True``
+            when a requested pattern never appeared.
+        """
+        conn = _serial_conn(connection_id)
+
+        try:
+            async with conn._lock:
+                return await asyncio.to_thread(
+                    conn.expect_send,
+                    pre_pattern,
+                    send_data,
+                post_pattern,
+                timeout_s,
+            )
+        except RuntimeError as exc:
+            raise ToolError(str(exc)) from exc
+        except Exception as exc:
+            raise ToolError(f"Expect/send failed: {exc}") from exc
 
     @mcp.tool(name="serial_read")
     async def serial_read(
         connection_id: str,
         timeout_s: float = 5.0,
     ) -> str:
-        """Read data from the serial port buffer.
+        """Take everything the device has sent so far (buffer is cleared).
 
-        Returns whatever data is available within the timeout period.
-        Call this after ``serial_send`` to read the device response.
+        The reader thread collects output continuously (also into
+        ``capture_file``), so this call returns the backlog accumulated since
+        the previous read and empties the buffer.
 
         Args:
             connection_id: Active serial connection ID.
-            timeout_s: How long to wait for data, in seconds (default 5).
+            timeout_s: How long to wait for new data, in seconds (default 5).
         """
-        conn = get_connection(connection_id)
-        if conn is None:
-            raise ToolError(f"No active connection: {connection_id}")
+        conn = _serial_conn(connection_id)
 
         try:
-            data = await conn.recv(timeout_s)
+            async with conn._lock:
+                data = await asyncio.to_thread(conn.read_all, timeout_s)
+        except RuntimeError as exc:
+            raise ToolError(str(exc)) from exc
         except Exception as exc:
             raise ToolError(f"Read failed: {exc}") from exc
 

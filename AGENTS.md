@@ -4,12 +4,12 @@ Agent 工作说明：关键信息、硬约束、用户偏好与操作手册；**
 架构基线见 [docs/architecture.md](docs/architecture.md)，测试体系见 [docs/testing.md](docs/testing.md)，文档清单见 [docs/README.md](docs/README.md)。
 
 ## Commands
-
+./winvenv是我们的venv环境，一下命令都要在venv里进行执行。
 ```bash
 # Install (editable + dev deps)
 pip install -e ".[dev]"
 
-# Run all tests (83 tests, asyncio_mode=auto)
+# Run all tests (147 tests, asyncio_mode=auto)
 pytest
 
 # Run a single test file
@@ -38,7 +38,7 @@ python -m mcp_tools.tools.remote_board.cli --port /dev/ttyUSB0 send "ls"
 
 ## Testing
 
-测试怎么跑、分层与 mock/E2E 约定见 [docs/testing.md](docs/testing.md) — 权威：测试体系；当前基线 83 tests 全绿。
+测试怎么跑、分层与 mock/E2E 约定见 [docs/testing.md](docs/testing.md) — 权威：测试体系；当前基线 147 tests 全绿。
 
 ## Behavioral Guidelines
 

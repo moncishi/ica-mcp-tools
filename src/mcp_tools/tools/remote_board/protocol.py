@@ -22,6 +22,7 @@ class ConnectionConfig:
     baudrate: int = 115200
     timeout: float = 30.0
     prompt_pattern: str = r".*[#$>]\s*$"
+    capture_file: str = ""  # serial only: append raw RX to this file
     extra: dict = field(default_factory=dict)
 
 
@@ -91,6 +92,11 @@ def save_connection(cid: str, conn: ProtocolConnection) -> None:
 
 def get_connection(cid: str) -> ProtocolConnection | None:
     return _connections.get(cid)
+
+
+def remove_connection(cid: str) -> None:
+    """Drop *cid* from the registry after a successful disconnect."""
+    _connections.pop(cid, None)
 
 
 async def disconnect_all_connections() -> None:

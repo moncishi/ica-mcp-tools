@@ -49,21 +49,14 @@ async def test_send_not_connected():
 
 
 @pytest.mark.asyncio
-async def test_recv_collects_data(conn, mock_serial):
-    """recv() reads until timeout."""
-    mock_serial.read.return_value = b"hello"
+async def test_recv_collects_data(conn):
+    """recv() returns what the reader thread has buffered, then clears it."""
+    conn._rx_buffer.extend(b"hello")
 
-    call_count = [0]
-
-    def _monotonic():
-        call_count[0] += 1
-        if call_count[0] <= 3:
-            return 0.0
-        return 100.0
-
-    with patch("time.monotonic", side_effect=_monotonic):
-        data = await conn.recv(timeout=0.5)
-    assert b"hello" in data
+    data = await conn.recv(timeout=0.5)
+    assert data == b"hello"
+    # take-and-clear: a second read finds an empty buffer
+    assert await conn.recv(timeout=0.05) == b""
 
 
 @pytest.mark.asyncio
@@ -72,6 +65,63 @@ async def test_recv_not_connected():
     c = SerialConnection()
     with pytest.raises(RuntimeError, match="not connected"):
         await c.recv(timeout=1.0)
+
+
+@pytest.mark.asyncio
+async def test_serial_status_detects_free_port(monkeypatch):
+    """serial_status reports an available port as not in_use."""
+    from fastmcp import FastMCP
+    from mcp_tools.tools.remote_board import register as register_remote_board
+
+    app = FastMCP("serial-status-test")
+    register_remote_board(app)
+
+    class FakePort:
+        device = "COM20"
+        name = "COM20"
+
+    monkeypatch.setattr("serial.tools.list_ports.comports", lambda: [FakePort()])
+
+    class FakeSerial:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("serial.Serial", FakeSerial)
+    result = await app.call_tool("serial_status", {"port": "COM20"})
+    payload = result.structured_content
+    assert payload["port"] == "COM20"
+    assert payload["exists"] is True
+    assert payload["in_use"] is False
+    assert payload["error"] == ""
+
+
+@pytest.mark.asyncio
+async def test_serial_status_detects_busy_port(monkeypatch):
+    """serial_status surfaces a busy port without crashing."""
+    from fastmcp import FastMCP
+    from mcp_tools.tools.remote_board import register as register_remote_board
+
+    app = FastMCP("serial-status-busy")
+    register_remote_board(app)
+
+    class FakePort:
+        device = "COM21"
+        name = "COM21"
+
+    monkeypatch.setattr("serial.tools.list_ports.comports", lambda: [FakePort()])
+
+    def _fail(*args, **kwargs):
+        raise PermissionError("Access denied")
+
+    monkeypatch.setattr("serial.Serial", _fail)
+    result = await app.call_tool("serial_status", {"port": "COM21"})
+    payload = result.structured_content
+    assert payload["exists"] is True
+    assert payload["in_use"] is True
+    assert "Access denied" in payload["error"]
 
 
 @pytest.mark.asyncio

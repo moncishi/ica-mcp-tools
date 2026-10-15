@@ -1,4 +1,16 @@
 {
   "port": 3456,
-  "plugin_scan_path": "./extensions/"
+  "plugin_scan_path": "./extensions/",
+  "token": "",
+  "work_dir": "D:\\ica-mcp",
+  "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
+  "server_host": "172.21.53.68",
+  "server_user": "gryphon",
+  "serial_rx_max_mb": 1,
+  "serial_default_baud": 115200,
+  "tunnel_forwards": [
+    {"local_port": 19400, "target_host": "192.168.1.1", "target_port": 22},
+    {"local_port": 19200, "target_host": "192.168.1.1", "target_port": 23}
+  ],
+  "reconnect_interval_s": 15
 }
