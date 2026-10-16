@@ -1,7 +1,7 @@
-"""PyInstaller entry point for the GUI executable.
+"""Entry point for the control-panel GUI (the installer runs ``pythonw run_gui.py``).
 
-``ica-mcp-gui.exe``            → open the control panel
-``ica-mcp-gui.exe --serve``    → run the MCP server (spawned by the GUI)
+``run_gui.py``          → open the control panel
+``run_gui.py --serve``  → run the MCP server only (spawned by the GUI)
 """
 
 from __future__ import annotations

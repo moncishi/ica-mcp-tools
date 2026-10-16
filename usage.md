@@ -2,13 +2,13 @@
 
 ## 1. 快速开始
 
-### 1.1 安装依赖
+### 1.1 开发环境
 
-```bash
-cd /home/ubuntu-file/ica-mcp-server
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e '.[dev]' -i https://pypi.tuna.tsinghua.edu.cn/simple
+普通使用直接安装安装包 `installer/Output/ica-mcp-server-setup-<version>.exe`，装完即用。源码开发使用仓库自带的虚拟环境（Windows）：
+
+```powershell
+# 安装/更新依赖（新包装进 winvenv，使用清华镜像）
+.\winvenv\Scripts\pip install -e ".[dev]" -i https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
 ### 1.2 配置
@@ -22,8 +22,8 @@ pip install -e '.[dev]' -i https://pypi.tuna.tsinghua.edu.cn/simple
   "token": "",
   "work_dir": "D:\\ica-mcp",
   "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
-  "server_host": "172.21.53.68",
-  "server_user": "gryphon",
+  "server_host": "<build-server-ip>",
+  "server_user": "<username>",
   "serial_rx_max_mb": 1,
   "serial_default_baud": 115200,
   "tunnel_forwards": [
@@ -38,8 +38,8 @@ pip install -e '.[dev]' -i https://pypi.tuna.tsinghua.edu.cn/simple
 
 ### 1.3 启动服务器
 
-```bash
-.venv/bin/python -m mcp_tools.server
+```powershell
+.\winvenv\Scripts\python -m mcp_tools.server
 ```
 
 服务器默认监听 `0.0.0.0:3456`，使用 streamable-http 传输。
@@ -99,39 +99,47 @@ ssh_disconnect(connection_id="ssh://192.168.1.20:22")
 | `serial_status` | 查询串口状态（是否存在、是否被占用），用于刷机前检查 |
 | `serial_connect` | 打开串口并返回 `connection_id`；可带 `capture_file` 让全程原始输出落盘（路径必须在 `work_dir` 内） |
 | `serial_disconnect` | 关闭串口并结束后台线程 |
-| `serial_expect_send` | **等提示符 → 发命令 → 等响应标志**，一次调用完成一轮 U-Boot 交互 |
+| `serial_expect_send` | **等提示符 → 发命令 → 等响应标志**，一次调用完成一轮 U-Boot 交互；post 匹配只认发送后的新数据 |
 | `serial_send` | 向串口写入文本（支持 `\xNN` 转义），不等待响应 |
 | `serial_read` | 取走并清空累计收到的数据（读线程全程在采集） |
+| `serial_set_baud` | 就地改波特率，不必断开重连（`capture_file` 时间线零断档） |
 
-串口连接后即启动读线程（数据持续进内存缓冲并镜像到 `capture_file`）、掉线监控线程（每秒探测端口，拔线即报错）。
+串口连接后即启动读线程（数据持续进内存缓冲并镜像到 `capture_file`）、掉线监控线程（每秒探测端口，拔线即报错）。`connection_id` 写法宽松：完整 ID、端口名（`COM3`）或省略（只有一个串口会话时）。
 
 ```
 # 刷机前检查串口是否空闲
 serial_status(port="COM3")
 # → {"port": "COM3", "exists": true, "in_use": false, "error": ""}
 
-# 打开串口（全程日志落盘到 work_dir\logs\flash.log）
+# 打开串口（全程日志落盘到 work_dir\logs\flash.log，追加模式）
 serial_connect(port="COM3", baudrate=115200, capture_file="logs/flash.log")
-# → connection_id: "serial://COM3:115200"
+# → connection_id: "serial://COM3"
 
 # U-Boot 交互：等提示符 → 发命令 → 等响应，一次调用
 serial_expect_send(
-    connection_id="serial://COM3:115200",
+    connection_id="COM3",          # 或 "serial://COM3"；单会话时可省略
     pre_pattern="WA7220-G #",
     send_data="tftp wa7220-g_nand.bin\r\n",
     post_pattern="re:Load address|Bytes received",
     timeout_s=180,
 )
-# → {"pre_matched": true, "post_matched": true, "matched_text": "...", "timed_out": false}
+# → {"pre_matched": true, "post_matched": true, "matched_text": "...",
+#    "timed_out": false, "ignored_stale_bytes": 0, "ignored_echo_bytes": 26,
+#    "matched_after_send": true}
+
+# 换波特率（不必断开重连，capture 不断档）
+serial_set_baud(connection_id="COM3", baudrate=921600)
 
 # 裸读一段输出（取走即清）
-serial_read(connection_id="serial://COM3:115200", timeout_s=5)
+serial_read(connection_id="COM3", timeout_s=5)
 
 # 关闭
-serial_disconnect(connection_id="serial://COM3:115200")
+serial_disconnect(connection_id="COM3")
 ```
 
 `pre_pattern` 超时不会发送任何数据；`post_pattern` 超时会返回已发送状态；设备掉线立即报错而非等待超时。`pre_pattern`/`post_pattern` 以 `re:` 开头时按正则解释，否则按字面匹配。
+
+`post_pattern` 默认**只在发送之后到达的数据中匹配**：发送前的残留缓冲被丢弃（`ignored_stale_bytes`）、命令回显行被吸收（`ignored_echo_bytes`），因此 `post_matched: true` 一定表示设备在命令之后产生了该标志，不会被上一步残留或回显（如 `=> run upgrade_all`）误命中；`matched_after_send: true` 是对应的判定字段。需要旧行为时传 `legacy_match=true`。
 
 ### 2.3 文件与 TFTP 工具（`extensions/sc_board` 插件）
 
@@ -157,8 +165,8 @@ serial_disconnect(connection_id="serial://COM3:115200")
   "token": "",
   "work_dir": "D:\\ica-mcp",
   "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
-  "server_host": "172.21.53.68",
-  "server_user": "gryphon",
+  "server_host": "<build-server-ip>",
+  "server_user": "<username>",
   "serial_rx_max_mb": 1,
   "serial_default_baud": 115200,
   "tunnel_forwards": [
@@ -176,8 +184,8 @@ serial_disconnect(connection_id="serial://COM3:115200")
 | `token` | string | `""` | HTTP 鉴权令牌；空 = 不鉴权，请求头用 `X-MCP-Token` |
 | `work_dir` | string | `D:\ica-mcp` | 唯一交换目录：固件、串口日志，也是 TFTP 根目录 |
 | `tftpd32_dir` | string | `D:\004.software\tftpd客户服务端` | `tftpd32.exe` 与 `Tftpd32.ini` 所在目录 |
-| `server_host` | string | `172.21.53.68` | `file_pull` 的 scp 源主机 |
-| `server_user` | string | `gryphon` | `file_pull` 的 scp 用户名 |
+| `server_host` | string | `<build-server-ip>` | `file_pull` 的 scp 源主机 |
+| `server_user` | string | `<username>` | `file_pull` 的 scp 用户名 |
 | `serial_rx_max_mb` | int | 1 | 串口接收缓冲上限（MB，超限丢最老字节） |
 | `serial_default_baud` | int | 115200 | `serial_connect` 未指定波特率时使用 |
 | `tunnel_forwards` | array | `[]` | 反向隧道转发表：每项 `{"local_port", "target_host", "target_port"}`，服务器上 `127.0.0.1:<local_port>` → DUT `<target_host>:<target_port>` |
@@ -189,12 +197,12 @@ serial_disconnect(connection_id="serial://COM3:115200")
 
 ## 4. 测试
 
-```bash
+```powershell
 # 运行所有测试
-.venv/bin/pytest
+.\winvenv\Scripts\pytest
 
 # 运行并查看覆盖率
-.venv/bin/pytest --cov=mcp_tools --cov-report=term-missing
+.\winvenv\Scripts\pytest --cov=mcp_tools --cov-report=term-missing
 ```
 
 ---

@@ -92,8 +92,14 @@ def test_read_all_raises_when_connection_lost(conn):
 # ---------- expect_send ----------
 
 def test_expect_send_happy_path(conn):
-    """pre → send → post completes in one call."""
-    conn._rx_buffer.extend(b"WA7220-G #\r\nflashing...\r\nWA7220-G #")
+    """pre → send → post completes; post only sees post-send data."""
+    conn._rx_buffer.extend(b"WA7220-G #")
+
+    def _device_reply(data):
+        # the device echoes the command, then prints a new prompt
+        conn._rx_buffer.extend(data + b"\r\nWA7220-G #")
+
+    conn._ser.write.side_effect = _device_reply
 
     result = conn.expect_send(
         pre_pattern="WA7220-G #",
@@ -105,6 +111,9 @@ def test_expect_send_happy_path(conn):
     assert result["pre_matched"] is True
     assert result["post_matched"] is True
     assert result["timed_out"] is False
+    assert result["ignored_stale_bytes"] == 0  # pre consumed everything
+    assert result["ignored_echo_bytes"] == len(b"help\r\n")
+    assert result["matched_after_send"] is True
     conn._ser.write.assert_called_once_with(b"help\r\n")
 
 
@@ -122,6 +131,9 @@ def test_expect_send_pre_timeout_skips_send(conn):
         "post_matched": True,
         "matched_text": "",
         "timed_out": True,
+        "ignored_stale_bytes": 0,
+        "ignored_echo_bytes": 0,
+        "matched_after_send": False,
     }
     conn._ser.write.assert_not_called()
 
@@ -157,6 +169,99 @@ def test_expect_send_expands_escapes(conn):
     conn._rx_buffer.extend(b"U-Boot>")
     conn.expect_send(pre_pattern="U-Boot>", send_data="\\x03", post_pattern="", timeout=0.5)
     conn._ser.write.assert_called_once_with(b"\x03")
+
+
+# ---------- strict post matching (stale backlog / command echo) ----------
+
+def test_expect_send_drops_stale_backlog(conn):
+    """Leftover data from before the send must not satisfy post_pattern."""
+    conn._rx_buffer.extend(b"=> stale prompt\n=> more stale")
+    conn._ser.write.side_effect = lambda data: conn._rx_buffer.extend(data)
+
+    result = conn.expect_send(
+        pre_pattern="",
+        send_data="run upgrade_all\n",
+        post_pattern="re:=>",
+        timeout=0.2,
+    )
+
+    assert result["post_matched"] is False
+    assert result["timed_out"] is True
+    assert result["ignored_stale_bytes"] == len(b"=> stale prompt\n=> more stale")
+
+
+def test_expect_send_ignores_echo_containing_pattern(conn):
+    """Regression: an echoed '=> run upgrade_all' must not count as done.
+
+    The customer's exact case: post_pattern='=>' used to match the echoed
+    command while the board had only just started 'Reading byte(s)'.
+    """
+    conn._ser.write.side_effect = (
+        lambda data: conn._rx_buffer.extend(data + b"\r\nReading byte(s)...")
+    )
+
+    result = conn.expect_send(
+        pre_pattern="",
+        send_data="=> run upgrade_all\n",
+        post_pattern="=>",
+        timeout=0.3,
+    )
+
+    assert result["post_matched"] is False
+    assert result["matched_after_send"] is False
+    assert result["ignored_echo_bytes"] == len("=> run upgrade_all\n")
+
+
+def test_expect_send_wait_only_keeps_backlog(conn):
+    """send_data='' (wait-only) must still match pre-existing data."""
+    conn._rx_buffer.extend(b"response already here")
+
+    result = conn.expect_send(
+        pre_pattern="",
+        send_data="",
+        post_pattern="already",
+        timeout=0.5,
+    )
+
+    assert result["post_matched"] is True
+    assert result["matched_after_send"] is False
+    assert result["ignored_stale_bytes"] == 0
+
+
+def test_expect_send_legacy_match_restores_old_behaviour(conn):
+    """legacy_match=True may match data that predates the send."""
+    conn._rx_buffer.extend(b"=> stale")
+    conn._ser.write.side_effect = lambda data: conn._rx_buffer.extend(data)
+
+    result = conn.expect_send(
+        pre_pattern="",
+        send_data="cmd\n",
+        post_pattern="re:=>",
+        timeout=0.3,
+        legacy_match=True,
+    )
+
+    assert result["post_matched"] is True
+    assert result["matched_after_send"] is False
+    assert result["ignored_stale_bytes"] == 0
+    assert result["ignored_echo_bytes"] == 0
+
+
+def test_expect_send_non_echoing_device_loses_nothing(conn):
+    """A silent (non-echoing) device: the echo probe gives up, no data lost."""
+    conn._ser.write.side_effect = (
+        lambda data: conn._rx_buffer.extend(b"actual output\n")
+    )
+
+    result = conn.expect_send(
+        pre_pattern="",
+        send_data="help\n",
+        post_pattern="actual",
+        timeout=0.5,
+    )
+
+    assert result["post_matched"] is True
+    assert result["ignored_echo_bytes"] == 0
 
 
 # ---------- connect / threads / capture ----------

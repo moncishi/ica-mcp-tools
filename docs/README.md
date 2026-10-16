@@ -15,10 +15,19 @@
 
 ## 安装
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
+直接安装安装包 `installer/Output/ica-mcp-server-setup-<version>.exe`，装完即可用，无需命令行操作。
+
+## 开发运行
+
+源码开发使用仓库自带的虚拟环境（Windows）：
+
+```powershell
+# 启动 MCP 服务
+.\winvenv\Scripts\python -m mcp_tools.server
+
+# 运行测试 / Lint
+.\winvenv\Scripts\pytest
+.\winvenv\Scripts\ruff check src tests
 ```
 
 ## 配置
@@ -32,8 +41,8 @@ pip install -e ".[dev]"
   "token": "",
   "work_dir": "D:\\ica-mcp",
   "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
-  "server_host": "172.21.53.68",
-  "server_user": "gryphon",
+  "server_host": "<build-server-ip>",
+  "server_user": "<username>",
   "serial_rx_max_mb": 1,
   "serial_default_baud": 115200,
   "tunnel_forwards": [
@@ -49,12 +58,7 @@ pip install -e ".[dev]"
 ## 启动 MCP 服务
 
 ```bash
-.venv/bin/python -m mcp_tools.server
-```
-
-也可以使用安装后生成的命令：
-
-```bash
+# 安装包安装后生成的命令（开发环境命令见上节）：
 mcp-tools
 ```
 
@@ -113,11 +117,12 @@ Windows MCP 会通过传统 SCP 将文件拉到临时目录，再通过目标连
 | `serial_connect` | 打开串口并返回 `connection_id`，可指定 `capture_file` 全程落盘 |
 | `serial_disconnect` | 关闭串口并结束后台线程 |
 | `serial_status` | 探测串口是否存在、是否被占用（刷机前检查） |
-| `serial_expect_send` | 等提示符 → 发命令 → 等响应标志，一次调用完成 U-Boot 交互 |
+| `serial_expect_send` | 等提示符 → 发命令 → 等响应标志，一次调用完成 U-Boot 交互；post 匹配只认发送后的新数据（不被残留/回显误命中） |
 | `serial_send` | 向串口写入文本（支持 `\xNN` 转义），不等待响应 |
 | `serial_read` | 取走并清空累计收到的数据 |
+| `serial_set_baud` | 就地改波特率，不必断开重连（`capture_file` 时间线零断档） |
 
-连接后读线程持续采集（同时写入 `capture_file`），监控线程每秒探测端口、拔线立即报错。既可用 `serial_expect_send` 一步到位，也可用显式的 `serial_send` / `serial_read` 两阶段流程自行控制时机。
+连接后读线程持续采集（同时写入 `capture_file`），监控线程每秒探测端口、拔线立即报错。既可用 `serial_expect_send` 一步到位，也可用显式的 `serial_send` / `serial_read` 两阶段流程自行控制时机；`connection_id` 可用端口名（`COM3`）或省略（单会话时）。
 
 ### 文件与 TFTP（`extensions/sc_board` 插件）
 
@@ -143,8 +148,8 @@ python -m mcp_tools.mcp_board ssh connect --host 192.168.1.20 --username root --
 python -m mcp_tools.mcp_board ssh exec 'ssh://192.168.1.20:22' 'uname -a'
 
 python -m mcp_tools.mcp_board serial connect --port /dev/ttyUSB0 --baudrate 115200
-python -m mcp_tools.mcp_board serial send 'serial:///dev/ttyUSB0:115200' $'help\n'
-python -m mcp_tools.mcp_board serial read 'serial:///dev/ttyUSB0:115200' --timeout 5
+python -m mcp_tools.mcp_board serial send 'serial:///dev/ttyUSB0' $'help\n'
+python -m mcp_tools.mcp_board serial read 'serial:///dev/ttyUSB0' --timeout 5
 ```
 
 ## 插件
@@ -196,6 +201,7 @@ def register(mcp: FastMCP) -> None:
 | 文档 | 作用 | 权威 |
 | --- | --- | --- |
 | `AGENTS.md`（仓库根） | Agent 工作说明：硬约束、用户偏好、操作命令 | 当前状态与硬约束 |
+| [busy-logic.md](./busy-logic.md) | 业务逻辑：实现范围、串口交互行为契约、客户痛点驱动的设计取舍 | 业务行为与设计取舍 |
 | [architecture.md](./architecture.md) | 架构基线：拓扑、模块职责、数据流 | 架构与模块职责 |
 | [testing.md](./testing.md) | 测试体系：怎么跑、怎么写、mock/E2E 约定 | 测试体系与基线 |
 | `usage.md`（仓库根） | 详细使用指南（快速开始、工具、配置、排障） | 分步骤操作细节 |

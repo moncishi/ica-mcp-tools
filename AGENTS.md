@@ -9,7 +9,7 @@ Agent 工作说明：关键信息、硬约束、用户偏好与操作手册；**
 # Install (editable + dev deps)
 pip install -e ".[dev]"
 
-# Run all tests (147 tests, asyncio_mode=auto)
+# Run all tests (167 tests, asyncio_mode=auto)
 pytest
 
 # Run a single test file
@@ -38,7 +38,7 @@ python -m mcp_tools.tools.remote_board.cli --port /dev/ttyUSB0 send "ls"
 
 ## Testing
 
-测试怎么跑、分层与 mock/E2E 约定见 [docs/testing.md](docs/testing.md) — 权威：测试体系；当前基线 147 tests 全绿。
+测试怎么跑、分层与 mock/E2E 约定见 [docs/testing.md](docs/testing.md) — 权威：测试体系；当前基线 167 tests 全绿。
 
 ## Behavioral Guidelines
 

@@ -28,3 +28,7 @@ def configure(level: int = logging.INFO) -> None:
         handler = logging.StreamHandler(sys.stderr)
         handler.setFormatter(logging.Formatter(_FORMAT, _DATE_FORMAT))
         root.addHandler(handler)
+    # The stateless transport logs "Terminating session: None" at INFO after
+    # *every* request — success-path noise.  That module logs nothing else at
+    # INFO, so only warnings and above from it survive.
+    logging.getLogger("mcp.server.streamable_http").setLevel(logging.WARNING)

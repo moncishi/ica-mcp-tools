@@ -28,6 +28,8 @@ from fastmcp.exceptions import ToolError
 from mcp_tools.config import get_config
 from mcp_tools.tools.remote_board.protocol import (
     ConnectionConfig,
+    ConnectionNotFound,
+    find_connection,
     get_connection,
     remove_connection,
     save_connection,
@@ -36,15 +38,21 @@ from mcp_tools.tools.remote_board.protocol import (
 logger = logging.getLogger(__name__)
 
 
-def _serial_conn(connection_id: str):
-    """Return the serial connection or raise a ToolError."""
+def _serial_conn(connection_id: str = ""):
+    """Return the serial connection or raise a ToolError.
+
+    *connection_id* is forgiving: a full id (``serial://COM20:115200``), just
+    the port (``COM20``), or empty when only one serial session is open.
+    """
     from mcp_tools.tools.remote_board.serial import SerialConnection
 
-    conn = get_connection(connection_id)
-    if conn is None:
-        raise ToolError(f"No active connection: {connection_id}")
+    try:
+        cid, conn = find_connection(connection_id, protocol="serial")
+    except ConnectionNotFound as exc:
+        hint = f" (candidates: {', '.join(exc.candidates)})" if exc.candidates else ""
+        raise ToolError(f"{exc}{hint}") from exc
     if not isinstance(conn, SerialConnection):
-        raise ToolError(f"Not a serial connection: {connection_id}")
+        raise ToolError(f"Not a serial connection: {cid}")
     return conn
 
 
@@ -301,6 +309,15 @@ def register(mcp: FastMCP) -> None:
             capture_file: Optional file that receives the full raw RX stream.
                 Must live inside the server work dir (``work_dir``); relative
                 names such as ``logs/flash.log`` are resolved against it.
+                The file is **appended** to, so reconnecting with the same
+                path continues the same timeline (it also survives a
+                ``serial_set_baud`` change without losing anything).
+
+        Returns:
+            ``"Connected: serial://{port}"``.  Reconnecting without
+            ``capture_file`` appends a warning, because RX capture silently
+            stops in that case.  Use ``serial_set_baud`` instead of
+            disconnect/reconnect when only the baud rate changes.
         """
         from mcp_tools.tools.remote_board.serial import SerialConnection
 
@@ -312,6 +329,28 @@ def register(mcp: FastMCP) -> None:
                 capture_file = str(cfg.resolve_in_work_dir(capture_file))
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
+
+        # Windows gives out one handle per port: reconnecting (even at a
+        # different baud rate) must first close the old session, otherwise
+        # opening the port fails with PermissionError.
+        note = ""
+        try:
+            old_cid, old_conn = find_connection(port, protocol="serial")
+        except ConnectionNotFound:
+            old_cid, old_conn = "", None
+        if old_conn is not None:
+            old_capture = (
+                getattr(getattr(old_conn, "_config", None), "capture_file", "") or ""
+            )
+            try:
+                await old_conn.disconnect()
+            finally:
+                remove_connection(old_cid)
+            if not capture_file and old_capture:
+                note = (
+                    f"\nWarning: capture_file not set - RX capture stopped"
+                    f" (was {old_capture}); pass the same path to continue it."
+                )
 
         config = ConnectionConfig(
             protocol="serial",
@@ -327,42 +366,46 @@ def register(mcp: FastMCP) -> None:
         except Exception as exc:
             raise ToolError(f"Serial connection failed: {exc}") from exc
 
-        cid = f"serial://{port}:{baud}"
+        cid = f"serial://{port}"
         save_connection(cid, conn)
         logger.info("Serial connected: %s", cid)
-        return f"Connected: {cid}"
+        return f"Connected: {cid}{note}"
 
     @mcp.tool(name="serial_disconnect")
-    async def serial_disconnect(connection_id: str) -> str:
+    async def serial_disconnect(connection_id: str = "") -> str:
         """Close a serial port connection.
 
         Args:
-            connection_id: The connection ID returned by ``serial_connect``.
+            connection_id: Connection ID (``serial://COM20``), just the port
+                (``COM20``), or empty when only one serial session is open.
         """
-        conn = get_connection(connection_id)
-        if conn is None:
-            raise ToolError(f"No active connection: {connection_id}")
+        try:
+            cid, conn = find_connection(connection_id, protocol="serial")
+        except ConnectionNotFound as exc:
+            hint = f" (candidates: {', '.join(exc.candidates)})" if exc.candidates else ""
+            raise ToolError(f"{exc}{hint}") from exc
 
         try:
             await conn.disconnect()
         except Exception as exc:
             raise ToolError(f"Disconnect failed: {exc}") from exc
 
-        remove_connection(connection_id)
-        logger.info("Serial disconnected: %s", connection_id)
-        return f"Disconnected: {connection_id}"
+        remove_connection(cid)
+        logger.info("Serial disconnected: %s", cid)
+        return f"Disconnected: {cid}"
 
     @mcp.tool(name="serial_send")
     async def serial_send(
-        connection_id: str,
-        data: str,
+        connection_id: str = "",
+        data: str = "",
     ) -> str:
         """Write data to the serial port. Does not wait for a response.
 
         Use ``serial_read`` afterwards to read any response from the device.
 
         Args:
-            connection_id: Active serial connection ID.
+            connection_id: Connection ID (``serial://COM20``), just the port
+                (``COM20``), or empty when only one serial session is open.
             data: Text to write; ``\\xNN`` escapes are expanded
                 (e.g. ``"\\x03"`` sends Ctrl+C).
         """
@@ -382,11 +425,12 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(name="serial_expect_send")
     async def serial_expect_send(
-        connection_id: str,
+        connection_id: str = "",
         pre_pattern: str = "",
         send_data: str = "",
         post_pattern: str = "",
         timeout_s: float = 10.0,
+        legacy_match: bool = False,
     ) -> dict:
         """Wait for a prompt, send a command, wait for its response — one call.
 
@@ -395,7 +439,8 @@ def register(mcp: FastMCP) -> None:
         line while waiting, so a chatty device cannot stall the session.
 
         Args:
-            connection_id: Active serial connection ID.
+            connection_id: Connection ID (``serial://COM20``), just the port
+                (``COM20``), or empty when only one serial session is open.
             pre_pattern: Text (or ``re:<regex>``) to wait for *before* sending.
                 Empty = send immediately.  A pre-timeout skips the send.
             send_data: Payload to write; ``\\xNN`` escapes are expanded.
@@ -403,11 +448,21 @@ def register(mcp: FastMCP) -> None:
             post_pattern: Text (or ``re:<regex>``) to wait for after sending.
                 Empty = nothing to wait for.
             timeout_s: Timeout applied to each wait phase.
+            legacy_match: ``True`` restores the old whole-buffer post
+                matching (stale backlog and command echo can satisfy
+                ``post_pattern``).  Default ``False``: the post phase only
+                sees data arriving *after* the send, with echoed command
+                lines absorbed first — so ``post_matched: true`` really
+                means the device produced the pattern after your command.
 
         Returns:
-            ``{"pre_matched", "post_matched", "matched_text", "timed_out"}``.
+            ``{"pre_matched", "post_matched", "matched_text", "timed_out",
+            "ignored_stale_bytes", "ignored_echo_bytes",
+            "matched_after_send"}``.
             Untaken phases report ``True``; ``timed_out`` only turns ``True``
-            when a requested pattern never appeared.
+            when a requested pattern never appeared.  ``matched_after_send``
+            is ``True`` only when ``post_pattern`` was satisfied by data
+            produced after the send.
         """
         conn = _serial_conn(connection_id)
 
@@ -417,9 +472,10 @@ def register(mcp: FastMCP) -> None:
                     conn.expect_send,
                     pre_pattern,
                     send_data,
-                post_pattern,
-                timeout_s,
-            )
+                    post_pattern,
+                    timeout_s,
+                    legacy_match,
+                )
         except RuntimeError as exc:
             raise ToolError(str(exc)) from exc
         except Exception as exc:
@@ -427,7 +483,7 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(name="serial_read")
     async def serial_read(
-        connection_id: str,
+        connection_id: str = "",
         timeout_s: float = 5.0,
     ) -> str:
         """Take everything the device has sent so far (buffer is cleared).
@@ -437,7 +493,8 @@ def register(mcp: FastMCP) -> None:
         the previous read and empties the buffer.
 
         Args:
-            connection_id: Active serial connection ID.
+            connection_id: Connection ID (``serial://COM20``), just the port
+                (``COM20``), or empty when only one serial session is open.
             timeout_s: How long to wait for new data, in seconds (default 5).
         """
         conn = _serial_conn(connection_id)
@@ -451,3 +508,34 @@ def register(mcp: FastMCP) -> None:
             raise ToolError(f"Read failed: {exc}") from exc
 
         return data.decode("utf-8", errors="replace") or "(no data)"
+
+    @mcp.tool(name="serial_set_baud")
+    async def serial_set_baud(
+        connection_id: str = "",
+        baudrate: int = 0,
+    ) -> str:
+        """Change the baud rate of an open serial session — no reconnect.
+
+        Preferred over disconnect+reconnect when only the speed changes: the
+        session and its ``capture_file`` handle keep running, so the capture
+        timeline has no gap and ``connection_id`` stays valid.
+
+        Args:
+            connection_id: Connection ID (``serial://COM20``), just the port
+                (``COM20``), or empty when only one serial session is open.
+            baudrate: New baud rate (positive integer, e.g. 921600).
+        """
+        conn = _serial_conn(connection_id)
+
+        if baudrate <= 0:
+            raise ToolError("baudrate must be a positive integer")
+
+        try:
+            async with conn._lock:
+                await asyncio.to_thread(conn.set_baud, baudrate)
+        except RuntimeError as exc:
+            raise ToolError(str(exc)) from exc
+        except Exception as exc:
+            raise ToolError(f"Baud change failed: {exc}") from exc
+
+        return f"Baudrate set: {baudrate}"

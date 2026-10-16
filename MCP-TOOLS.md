@@ -13,14 +13,20 @@
 
 ### 连接 ID（connection_id）
 
-所有需要已建立连接的工具都通过 `connection_id` 引用连接，该 ID 由对应的 `*_connect` 工具返回：
+所有需要已建立连接的工具都通过 `connection_id` 引用连接，该 ID 由对应的 `*_connect` 工具返回。Serial 工具接受的写法很宽松：
+
+| 写法 | 示例 | 说明 |
+|------|------|------|
+| 完整 ID | `serial://COM3` | `serial_connect` 返回的形式 |
+| 端口名 | `COM3` | 等价于完整 ID（大小写不敏感） |
+| 省略 | — | 只有一个串口会话时可直接省略该参数 |
 
 | 协议 | connection_id 格式 | 示例 |
 |------|-------------------|------|
 | SSH | `ssh://{host}:{port}` | `ssh://192.168.1.100:22` |
-| Serial | `serial://{port}:{baud}` | `serial://COM3:115200` |
+| Serial | `serial://{port}` | `serial://COM3` |
 
-连接由服务端进程统一管理，多次 MCP 调用可复用同一连接。连接不存在或已断开时，工具会返回错误。
+连接由服务端进程统一管理，多次 MCP 调用可复用同一连接。连接不存在或已断开时，工具会返回错误；无法唯一确定连接时，错误信息会列出当前所有候选连接，按候选值重试即可。
 
 ### 工作目录（work_dir）
 
@@ -34,6 +40,10 @@
 ### 鉴权
 
 配置 `token` 非空时，MCP 客户端连接需携带该 token；留空则不鉴权。
+
+### 参数名拼错时
+
+传了未知参数或拼错参数名时，错误信息末尾会附上该工具的完整参数表（`Available params for <tool> (* = required): port*, baudrate, capture_file`），照表一次重试即可，无需回查文档。
 
 ---
 
@@ -144,9 +154,9 @@
 |------|------|--------|------|
 | `port` | str | 必填 | 串口名 |
 | `baudrate` | int | `0` | 波特率；`0` 表示使用配置的默认值（默认 115200） |
-| `capture_file` | str | `""` | 可选：将全部接收数据落盘到 work_dir 内的文件 |
+| `capture_file` | str | `""` | 可选：将全部接收数据落盘到 work_dir 内的文件。**追加模式**：重连时传同一路径即续写同一条时间线 |
 
-**返回**：`"Connected: serial://{port}:{baud}"`
+**返回**：`"Connected: serial://{port}"`。同一端口重复 connect 会自动先断开旧会话（Windows 端口独占）。重连未传 `capture_file` 时返回中附带警告（采集已停止）；仅换波特率请用 [`serial_set_baud`](#serial_set_baud)，不要断开重连。
 
 ### serial_disconnect
 
@@ -154,7 +164,7 @@
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
-| `connection_id` | str | `serial_connect` 返回的连接 ID |
+| `connection_id` | str | 可省略：完整 ID / 端口名（`COM3`）/ 单会话时留空，见[连接 ID](#连接-idconnection_id) |
 
 **返回**：`"Disconnected: {connection_id}"`
 
@@ -164,7 +174,7 @@
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
-| `connection_id` | str | 活动串口连接 ID |
+| `connection_id` | str | 可省略：见[连接 ID](#连接-idconnection_id) |
 | `data` | str | 要写入的文本；支持 `\xNN` 转义，如 `"\x03"` 发送 Ctrl+C |
 
 **返回**：`"Sent {n} bytes"`
@@ -175,15 +185,19 @@
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `connection_id` | str | 必填 | 活动串口连接 ID |
+| `connection_id` | str | 可省略 | 见[连接 ID](#连接-idconnection_id) |
 | `pre_pattern` | str | `""` | 发送前等待的文本（或 `re:<正则>`）；空 = 立即发送；等待超时则跳过发送 |
 | `send_data` | str | `""` | 要写入的数据；支持 `\xNN` 转义；空 = 只等待 |
 | `post_pattern` | str | `""` | 发送后等待的文本（或 `re:<正则>`）；空 = 不等待 |
 | `timeout_s` | float | `10.0` | 每个等待阶段各自的超时（秒） |
+| `legacy_match` | bool | `false` | `true` 恢复旧行为（可命中发送前残留与命令回显），一般不需要 |
 
-**返回**：`{"pre_matched", "post_matched", "matched_text", "timed_out"}`
+**严格 post 匹配**（默认）：`post_pattern` 只在**发送之后**到达的数据中匹配——发送前的残留缓冲被丢弃（计数见 `ignored_stale_bytes`），命令回显行被吸收（计数见 `ignored_echo_bytes`）。因此 `post_matched: true` 真正表示"设备在你的命令之后产生了该 pattern"，不会被 `=> run upgrade_all` 的回显或上一步残留误命中（客户实测踩过的假完成）。丢弃的字节不会丢失：`capture_file` 里有完整记录。`send_data` 为空（纯等待）时保持旧语义，可匹配调用前已积压的数据。
+
+**返回**：`{"pre_matched", "post_matched", "matched_text", "timed_out", "ignored_stale_bytes", "ignored_echo_bytes", "matched_after_send"}`
 - 未指定的等待阶段对应字段为 `True`（视为通过）；
-- 只有所请求的 pattern 在超时内没出现时 `timed_out` 才为 `True`。
+- 只有所请求的 pattern 在超时内没出现时 `timed_out` 才为 `True`；
+- `matched_after_send` 为 `true` 才表示 post 匹配命中的是发送后的新数据。
 
 **示例**（等 U-Boot 提示符后按任意键进入）：
 
@@ -203,10 +217,21 @@
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `connection_id` | str | 必填 | 活动串口连接 ID |
+| `connection_id` | str | 可省略 | 见[连接 ID](#连接-idconnection_id) |
 | `timeout_s` | float | `5.0` | 等待新数据的时长（秒） |
 
 **返回**：UTF-8 解码后的文本；无数据返回 `"(no data)"`。
+
+### serial_set_baud
+
+在不重连的情况下修改打开会话的波特率（pyserial 就地重配置串口）。只换速率时的推荐方式：`capture_file` 句柄不变、采集时间线零断档、`connection_id` 保持有效。
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `connection_id` | str | 可省略：见[连接 ID](#连接-idconnection_id) |
+| `baudrate` | int | 必填：新的波特率（正整数，如 `921600`） |
+
+**返回**：`"Baudrate set: {baudrate}"`
 
 ---
 
@@ -270,6 +295,7 @@ start 前提：配置中 `tunnel_forwards` 非空（定义端口转发规则）�
 2. tftp_control start   → 启动 TFTP，目录指向固件
 3. serial_connect       → 打开串口（可带 capture_file 留档）
 4. serial_expect_send   → 等 "Hit any key" → 发空格 → 等 U-Boot "=>"
+4b. serial_set_baud     → 需要切换速率时就地改波特率（不必重连，capture 不断档）
 5. serial_send          → 设置 bootargs / tftp 命令（或逐条 expect_send）
 6. serial_read          → 观察下载与烧写日志
 7. serial_disconnect    → 收尾

@@ -100,3 +100,15 @@ def test_extract_tool_result_text_content():
 def test_probe_port_closed_is_false(tmp_path):
     # Port 1 (tcpmux) is essentially never listening locally.
     assert gui.probe_port(1) is False
+
+
+def test_about_info_shows_version_and_date():
+    """Help tab facts come from the package metadata."""
+    from mcp_tools import __release_date__, __version__
+
+    info = dict(gui.about_info())
+    assert info["版本号"] == __version__
+    assert info["发布时间"] == __release_date__
+    assert info["Python"]
+    assert info["程序目录"]
+    assert info["配置文件"].endswith("mcp-server.config.json")

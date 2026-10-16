@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 ENCODING = "utf-8"
 DEFAULT_RX_MAX_BYTES = 1024 * 1024
 POLL_INTERVAL = 0.01  # seconds
+ECHO_PROBE_S = 0.25  # a device silent this long is assumed not to echo
 
 
 def _expand_escapes(s: str) -> str:
@@ -328,24 +329,53 @@ class SerialConnection(ProtocolConnection):
         self._ser.write(payload)
         return len(payload)
 
+    def set_baud(self, baudrate: int) -> None:
+        """Change the baud rate on the open port — no reconnect.
+
+        pyserial reconfigures the port in place (``SetCommState`` on
+        Windows), so the reader thread and the capture handle keep running
+        and the capture timeline has no gap.
+        """
+        self._assert_connected()
+        self._ser.baudrate = baudrate
+        if self._config is not None:
+            self._config.baudrate = baudrate
+        port = self._config.host if self._config else "?"
+        logger.info("Serial: %s now at %d baud", port, baudrate)
+
     def expect_send(
         self,
         pre_pattern: str,
         send_data: str,
         post_pattern: str,
         timeout: float,
+        legacy_match: bool = False,
     ) -> dict:
         """The U-Boot primitive: wait → send → wait.
 
         Empty patterns are treated as "nothing to match" and report ``True``.
         ``timed_out`` is only set when a *requested* pattern was not seen —
         a pre-pattern timeout skips the send entirely.
+
+        Unless *legacy_match* is set, the post phase only considers data
+        arriving **after** ``send_data`` is written: the leftover backlog is
+        dropped (counted in ``ignored_stale_bytes``) and the echoed command
+        lines are absorbed first (``ignored_echo_bytes``).  Together they
+        prevent the classic false "done" — a stale ``=>`` or an echoed
+        ``=> run upgrade_all`` satisfying ``post_pattern`` while the device
+        has only just started working.  ``legacy_match=True`` restores the
+        old whole-buffer matching.  Nothing is lost: the capture file still
+        holds every received byte.  A call with empty ``send_data``
+        (wait-only) keeps the old whole-buffer semantics on purpose.
         """
         result = {
             "pre_matched": not pre_pattern,
             "post_matched": not post_pattern,
             "matched_text": "",
             "timed_out": False,
+            "ignored_stale_bytes": 0,
+            "ignored_echo_bytes": 0,
+            "matched_after_send": False,
         }
 
         if pre_pattern:
@@ -357,10 +387,15 @@ class SerialConnection(ProtocolConnection):
             result["pre_matched"] = True
             result["matched_text"] = text
 
+        strict_post = bool(send_data) and not legacy_match
         if send_data:
+            if strict_post:
+                result["ignored_stale_bytes"] = self._flush_rx()
             self.send_text(send_data)
 
         if post_pattern:
+            if strict_post:
+                result["ignored_echo_bytes"] = self._skip_echo(send_data)
             text = self.expect_one(post_pattern, timeout)
             if text is None:
                 self._raise_if_disconnected()
@@ -368,8 +403,67 @@ class SerialConnection(ProtocolConnection):
                 return result
             result["post_matched"] = True
             result["matched_text"] = text
+            result["matched_after_send"] = strict_post
 
         return result
+
+    def _flush_rx(self) -> int:
+        """Drop and count everything buffered so far (send-time leftover)."""
+        with self._rx_lock:
+            stale = len(self._rx_buffer)
+            self._rx_buffer.clear()
+            return stale
+
+    def _skip_echo(self, send_data: str) -> int:
+        """Absorb the echoed command lines that follow a write.
+
+        A complete line is consumed only when it equals the corresponding
+        echoed line of *send_data* (escapes expanded); the first line that
+        differs is left in the buffer for the caller's pattern, so a device
+        that does not echo loses nothing.  A device silent for
+        ``ECHO_PROBE_S`` is treated as non-echoing and matching proceeds.
+        """
+        echoed = _expand_escapes(send_data)
+        lines = [
+            ln.strip("\r")
+            for ln in re.split(r"\r\n|\n|\r", echoed)
+            if ln.strip("\r")
+        ]
+        if not lines:
+            return 0
+
+        ignored = 0
+        deadline = time.monotonic() + ECHO_PROBE_S
+        for want_text in lines:
+            want = want_text.encode(ENCODING)
+            while True:
+                if self._stop_event.is_set() or self.connection_lost:
+                    return ignored
+                with self._rx_lock:
+                    data = bytes(self._rx_buffer)
+                if not data:
+                    if time.monotonic() >= deadline:
+                        return ignored
+                    time.sleep(POLL_INTERVAL)
+                    continue
+                newline = data.find(b"\n")
+                if newline == -1:
+                    # Partial line: keep waiting only while it still looks
+                    # like the echo arriving byte by byte.
+                    if data == want[: len(data)] or want == data[: len(want)]:
+                        if time.monotonic() >= deadline:
+                            return ignored
+                        time.sleep(POLL_INTERVAL)
+                        continue
+                    return ignored
+                if data[:newline].rstrip(b"\r") != want:
+                    return ignored  # not the echo: leave it for the pattern
+                with self._rx_lock:
+                    del self._rx_buffer[: newline + 1]
+                ignored += newline + 1
+                deadline = time.monotonic() + ECHO_PROBE_S  # echo is flowing
+                break
+        return ignored
 
     def _raise_if_disconnected(self) -> None:
         """Turn a silent wait failure into an explicit error when unplugged."""

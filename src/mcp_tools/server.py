@@ -22,6 +22,8 @@ from typing import Any
 
 import uvicorn
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from fastmcp.server.middleware.middleware import Middleware
 
 from mcp_tools.config import AppConfig, load_config, set_config
 from mcp_tools.tools import remote_board as rb_tools
@@ -29,6 +31,24 @@ from mcp_tools.tools import remote_board as rb_tools
 logger = logging.getLogger(__name__)
 
 TOKEN_HEADER = b"x-mcp-token"
+
+
+class _ErrorOnlyAccessFilter(logging.Filter):
+    """uvicorn access-log filter: drop 2xx/3xx lines, keep failures.
+
+    uvicorn emits access records as ``'%s - "%s %s HTTP/%s" %d'`` with the
+    status code as the last positional arg.  Records that do not match that
+    shape are kept, so a format change degrades to noisy rather than silent.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if not isinstance(args, tuple) or not args:
+            return True
+        status = args[-1]
+        if not isinstance(status, int):
+            return True
+        return status >= 400
 
 
 class TokenAuthMiddleware:
@@ -73,6 +93,45 @@ class TokenAuthMiddleware:
         await self._app(scope, receive, send)
 
 
+class ParamHintsMiddleware(Middleware):
+    """Append the tool's parameter list to validation errors.
+
+    A guessed parameter name (``baud``, ``remote_path``) yields a long
+    pydantic dump but no list of what the tool actually accepts.  With the
+    list appended, an agent self-corrects in one step instead of three.
+    Applies to every tool, including plugin-registered ones, so external
+    docs going stale no longer matters.
+    """
+
+    _MARKERS = ("validation error", "unexpected keyword", "missing required")
+
+    def __init__(self, server: FastMCP) -> None:
+        self._server = server
+
+    async def on_call_tool(self, context, call_next):
+        try:
+            return await call_next(context)
+        except Exception as exc:
+            hint = await self._param_hint(getattr(context.message, "name", ""), exc)
+            if not hint:
+                raise
+            raise ToolError(f"{exc}{hint}") from exc
+
+    async def _param_hint(self, name: str, exc: Exception) -> str:
+        if not any(marker in str(exc).lower() for marker in self._MARKERS):
+            return ""
+        tool = await self._server.get_tool(name) if name else None
+        if tool is None:
+            return ""
+        schema = getattr(tool, "parameters", None) or {}
+        props = schema.get("properties") if isinstance(schema, dict) else None
+        if not isinstance(props, dict) or not props:
+            return ""
+        required = set(schema.get("required") or [])
+        params = ", ".join(f"{p}{'*' if p in required else ''}" for p in props)
+        return f"\nAvailable params for {name} (* = required): {params}"
+
+
 def create_app(config: AppConfig | None = None) -> FastMCP:
     """Factory that returns a fully-configured FastMCP instance."""
     if config is None:
@@ -84,6 +143,7 @@ def create_app(config: AppConfig | None = None) -> FastMCP:
         "ica-mcp-tools",
         lifespan=lifespan_factory(config),
     )
+    app.add_middleware(ParamHintsMiddleware(app))
 
     return app
 
@@ -143,6 +203,12 @@ def main() -> None:
         config.port,
         "enabled" if config.token else "disabled",
     )
+    # Successful requests (the GUI polls every 2s) would otherwise log a line
+    # each.  Attached before uvicorn.run(): dictConfig replaces handlers but
+    # leaves existing logger filters alone.
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _ErrorOnlyAccessFilter) for f in access_logger.filters):
+        access_logger.addFilter(_ErrorOnlyAccessFilter())
     uvicorn.run(
         protected,
         host="0.0.0.0",

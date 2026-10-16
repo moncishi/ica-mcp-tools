@@ -48,6 +48,7 @@ def test_register_tool_count():
         "serial_expect_send",
         "serial_read",
         "serial_send",
+        "serial_set_baud",
         "serial_status",
         "ssh_connect",
         "ssh_disconnect",

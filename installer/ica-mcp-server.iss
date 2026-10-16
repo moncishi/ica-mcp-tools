@@ -3,7 +3,7 @@
 ; 产物：installer\Output\ica-mcp-server-setup-<version>.exe
 
 #define MyAppName "ica-mcp-server"
-#define MyAppVersion "0.0.1"
+#define MyAppVersion "0.0.2"
 #define MyAppPublisher "ICA Tools"
 ; 运行时为捆绑的可移动 Python；GUI 入口 run_gui.py（pythonw 直接跑源码，无 PyInstaller exe）
 #define MyAppPython "python\pythonw.exe"

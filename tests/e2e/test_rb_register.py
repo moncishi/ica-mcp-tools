@@ -22,6 +22,7 @@ async def test_rb_register_tools():
         "serial_expect_send",
         "serial_read",
         "serial_send",
+        "serial_set_baud",
         "serial_status",
         "ssh_connect",
         "ssh_disconnect",

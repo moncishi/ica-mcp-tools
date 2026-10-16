@@ -41,3 +41,4 @@ config/mcp-server.config.json
 docs-backup/
 */__pycache__
 */__pycache__
+installer/Output

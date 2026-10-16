@@ -211,6 +211,25 @@ def list_serial_ports() -> list[str]:
     return sorted(p.device for p in list_ports.comports())
 
 
+def about_info() -> list[tuple[str, str]]:
+    """Facts shown on the Help tab (pure: no Tk, no I/O side effects)."""
+    import platform
+
+    from mcp_tools import __release_date__, __version__
+
+    frozen = bool(getattr(sys, "frozen", False))
+    root = base_dir()
+    return [
+        ("软件", "ica-mcp-server 控制台"),
+        ("版本号", __version__),
+        ("发布时间", __release_date__),
+        ("Python", platform.python_version()),
+        ("运行模式", "安装包" if frozen else "源码运行"),
+        ("程序目录", str(root)),
+        ("配置文件", str(root / "config" / "mcp-server.config.json")),
+    ]
+
+
 # ---------------------------------------------------------------------- #
 #  GUI
 # ---------------------------------------------------------------------- #
@@ -232,6 +251,16 @@ class ControlPanel:
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._set_icon(root)
 
+        # Tab bar: Help leftmost, the console stays the working tab.
+        notebook = ttk.Notebook(root)
+        notebook.pack(fill="both", expand=True)
+        self.help_tab = ttk.Frame(notebook)
+        self.console = ttk.Frame(notebook)
+        notebook.add(self.help_tab, text="  帮助  ")
+        notebook.add(self.console, text="  控制台  ")
+        notebook.select(self.console)
+
+        self._build_help(self.help_tab)
         self._build_status()
         self._build_form()
         self._build_buttons()
@@ -263,8 +292,33 @@ class ControlPanel:
                     continue
                 break
 
+    def _build_help(self, parent) -> None:
+        """Help tab: version, release date and where things live."""
+        wrap = ttk.Frame(parent)
+        wrap.pack(fill="both", expand=True, padx=16, pady=14)
+        ttk.Label(wrap, text="ica-mcp-server 控制台", font=("", 12, "bold")).pack(
+            anchor="w"
+        )
+        ttk.Label(
+            wrap,
+            text="串口 / SSH 板卡调试 MCP 服务的本地控制台。",
+            foreground="#555",
+        ).pack(anchor="w", pady=(2, 12))
+        grid = ttk.Frame(wrap)
+        grid.pack(anchor="w")
+        for row, (key, value) in enumerate(about_info()):
+            ttk.Label(grid, text=f"{key}：", foreground="#555").grid(
+                row=row, column=0, sticky="e", padx=(0, 10), pady=2
+            )
+            ttk.Label(grid, text=value).grid(
+                row=row, column=1, sticky="w", pady=2
+            )
+        ttk.Label(
+            wrap, text="工具接口说明见 MCP-TOOLS.md。", foreground="#555"
+        ).pack(anchor="w", pady=(12, 0))
+
     def _build_status(self) -> None:
-        frame = ttk.LabelFrame(self.root, text="状态")
+        frame = ttk.LabelFrame(self.console, text="状态")
         frame.pack(fill="x", padx=8, pady=(8, 4))
         self.status_vars: dict[str, tk.StringVar] = {}
         labels = (
@@ -287,7 +341,7 @@ class ControlPanel:
             frame.columnconfigure(i, weight=1 if i % 2 else 0)
 
     def _build_form(self) -> None:
-        frame = ttk.LabelFrame(self.root, text="配置 (config/mcp-server.config.json，保存后重启服务生效)")
+        frame = ttk.LabelFrame(self.console, text="配置 (config/mcp-server.config.json，保存后重启服务生效)")
         frame.pack(fill="both", padx=8, pady=4)
         for row, (key, caption) in enumerate(FORM_FIELDS):
             ttk.Label(frame, text=caption).grid(
@@ -314,7 +368,7 @@ class ControlPanel:
         )
 
     def _build_buttons(self) -> None:
-        frame = ttk.Frame(self.root)
+        frame = ttk.Frame(self.console)
         frame.pack(fill="x", padx=8, pady=4)
         ttk.Button(frame, text="保存配置", command=self._save).pack(
             side="left", padx=(0, 6)
@@ -329,7 +383,7 @@ class ControlPanel:
         )
 
     def _build_log(self) -> None:
-        frame = ttk.LabelFrame(self.root, text="服务日志")
+        frame = ttk.LabelFrame(self.console, text="服务日志")
         frame.pack(fill="both", expand=True, padx=8, pady=(4, 8))
         self.log_text = tk.Text(frame, height=16, state="disabled",
                                 font=("Consolas", 9), wrap="none")
