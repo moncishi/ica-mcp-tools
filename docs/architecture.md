@@ -7,7 +7,7 @@
 
 ## 总览
 
-This is a **FastMCP 3.x** server (`mcp-tool-collection`) providing a remote board control tool set:
+This is a **FastMCP 4.x** server (`mcp-tool-collection`) providing a remote board control tool set:
 
 ```text
 MCP 客户端 (Copilot / Claude 等)          bash 子代理 / 脚本

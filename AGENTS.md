@@ -4,12 +4,12 @@ Agent 工作说明：关键信息、硬约束、用户偏好与操作手册；**
 架构基线见 [docs/architecture.md](docs/architecture.md)，测试体系见 [docs/testing.md](docs/testing.md)，文档清单见 [docs/README.md](docs/README.md)。
 
 ## Commands
-./winvenv是我们的venv环境，一下命令都要在venv里进行执行。
+./winvenv是我们的venv环境，以下命令都要在venv里进行执行。
 ```bash
 # Install (editable + dev deps)
 pip install -e ".[dev]"
 
-# Run all tests (167 tests, asyncio_mode=auto)
+# Run all tests (176 passed + 22 hardware skipped, asyncio_mode=auto)
 pytest
 
 # Run a single test file
@@ -38,7 +38,17 @@ python -m mcp_tools.tools.remote_board.cli --port /dev/ttyUSB0 send "ls"
 
 ## Testing
 
-测试怎么跑、分层与 mock/E2E 约定见 [docs/testing.md](docs/testing.md) — 权威：测试体系；当前基线 167 tests 全绿。
+测试怎么跑、分层与 mock/E2E 约定见 [docs/testing.md](docs/testing.md) — 权威：测试体系；当前基线 176 passed + 22 hardware skipped（真机用例默认 skip）。
+
+## 已知限制（当前状态，未修）
+
+以下为已确认但**未修复**的既有局限，评估改动前先知悉：
+
+- `remote_board/protocol.py` `save_connection`：`except (RuntimeError, Exception)` 冗余；旧连接用 `ensure_future` 断开，失败静默。
+- `remote_board/serial.py`：`ExecuteResult.duration_ms` 恒为 `0.0`（未实测计时）。
+- `gui.py`：状态线程读 Tk `StringVar`（严格非线程安全）；`mcp_call` 超时 `3.0s` 偏短，TFTP/隧道状态偶发“取不到”。
+- `sc_board` `file_get`：默认上限 64MB → 约 85MB base64 单条 JSON，可能超 MCP 消息上限。
+- `mcp_board.py` CLI：缺 `serial` 的 `expect-send` / `set-baud` / `status` 子命令（功能缺口，非 bug）。
 
 ## Behavioral Guidelines
 

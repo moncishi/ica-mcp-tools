@@ -1,6 +1,6 @@
 # ICA MCP Tools
 
-基于 FastMCP 3.x 的 Python MCP 工具服务，面向嵌入式板卡操作。
+基于 FastMCP 4.x 的 Python MCP 工具服务，面向嵌入式板卡操作。
 
 主要能力：
 
@@ -9,7 +9,7 @@
 
 ## 技术栈
 
-- Python 3.10+、asyncio、FastMCP 3.x
+- Python 3.10+、asyncio、FastMCP 4.x
 - Paramiko、PySerial、httpx
 - pytest、pytest-asyncio
 

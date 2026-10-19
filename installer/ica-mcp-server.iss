@@ -3,7 +3,7 @@
 ; 产物：installer\Output\ica-mcp-server-setup-<version>.exe
 
 #define MyAppName "ica-mcp-server"
-#define MyAppVersion "0.0.2"
+#define MyAppVersion "0.0.3"
 #define MyAppPublisher "ICA Tools"
 ; 运行时为捆绑的可移动 Python；GUI 入口 run_gui.py（pythonw 直接跑源码，无 PyInstaller exe）
 #define MyAppPython "python\pythonw.exe"
@@ -45,7 +45,7 @@ Source: "..\src\*"; DestDir: "{app}\src"; Flags: ignoreversion recursesubdirs cr
 Source: "..\extensions\*"; DestDir: "{app}\extensions"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pyc,*.pyo,__pycache__\*"
 Source: "..\config\*"; DestDir: "{app}\config"; Flags: ignoreversion; Excludes: "*.bak"
 ; GUI 窗口图标（gui._set_icon 读 thirdparty/logo/logo.png）与快捷方式图标
-Source: "..\thirdparty\logo\*"; DestDir: "{app}\thirdparty\logo"; Flags: ignoreversion
+Source: "..\thirdparty\logo\*"; DestDir: "{app}\thirdparty\logo"; Flags: ignoreversion; Excludes: "*Zone.Identifier*"
 ; 内置 tftpd32（tftpd32.exe + Tftpd32.ini + 帮助）；config 的 tftpd32_dir 由 ssPostInstall 指向这里
 Source: "..\thirdparty\tftpd32\*"; DestDir: "{app}\tftpd32"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*Zone.Identifier*"
 ; MCP 工具使用文档
