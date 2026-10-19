@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -132,13 +133,24 @@ async def test_scp_upload_failure_has_protocol_context():
 
 @pytest.mark.asyncio
 async def test_execute_timeout(conn):
-    """execute handles timeout/error gracefully."""
-    conn._client.exec_command = MagicMock(side_effect=RuntimeError("timeout"))
+    """A socket timeout is reported as timed_out."""
+    conn._client.exec_command = MagicMock(side_effect=socket.timeout("timed out"))
 
-    def _exec():
-        raise RuntimeError("timeout")
-
-    with patch("asyncio.to_thread", side_effect=lambda fn, *a, **kw: _exec()):
-        result = await conn.execute("bad-cmd", timeout=1.0)
+    with patch("asyncio.to_thread", side_effect=lambda fn, *a, **kw: fn()):
+        result = await conn.execute("slow-cmd", timeout=1.0)
 
     assert result.timed_out
+    assert result.exit_code == -1
+
+
+@pytest.mark.asyncio
+async def test_execute_error_is_not_reported_as_timeout(conn):
+    """A non-timeout failure must not masquerade as a timeout."""
+    conn._client.exec_command = MagicMock(side_effect=RuntimeError("channel closed"))
+
+    with patch("asyncio.to_thread", side_effect=lambda fn, *a, **kw: fn()):
+        result = await conn.execute("bad-cmd", timeout=1.0)
+
+    assert not result.timed_out
+    assert result.exit_code == -1
+    assert "channel closed" in result.output

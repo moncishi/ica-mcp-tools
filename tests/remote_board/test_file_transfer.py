@@ -81,3 +81,48 @@ async def test_upload_empty_file(mock_transport, tmp_path):
 
     result = await upload_base64(mock_transport, str(local), "/remote/empty.txt")
     assert result.bytes_transferred == 0
+
+
+@pytest.mark.asyncio
+async def test_upload_detects_remote_truncation(tmp_path):
+    """A short remote temp file is reported as an error, not success."""
+    transport = AsyncMock()
+    calls: list[str] = []
+
+    async def fake_execute(cmd, timeout):
+        calls.append(cmd)
+        if "wc -c" in cmd:
+            return ExecuteResult(output="5\n")  # far fewer than the b64 length
+        return ExecuteResult(output="")
+
+    transport.execute = fake_execute
+    local = tmp_path / "fw.bin"
+    local.write_bytes(b"x" * 100)
+
+    with pytest.raises(RuntimeError, match="truncated"):
+        await upload_base64(transport, str(local), "/remote/fw.bin")
+
+    # The temp file must still be cleaned up despite the failure.
+    assert any(c.startswith("rm ") for c in calls)
+
+
+@pytest.mark.asyncio
+async def test_upload_cleans_temp_on_decode_failure(tmp_path):
+    """A failure in the decode step still removes the remote temp file."""
+    transport = AsyncMock()
+    calls: list[str] = []
+
+    async def fake_execute(cmd, timeout):
+        calls.append(cmd)
+        if cmd.startswith("base64 -d"):
+            raise RuntimeError("decode failed")
+        return ExecuteResult(output="")
+
+    transport.execute = fake_execute
+    local = tmp_path / "fw.bin"
+    local.write_bytes(b"x" * 100)
+
+    with pytest.raises(RuntimeError, match="decode failed"):
+        await upload_base64(transport, str(local), "/remote/fw.bin")
+
+    assert any(c.startswith("rm ") for c in calls)

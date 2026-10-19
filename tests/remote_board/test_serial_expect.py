@@ -75,6 +75,51 @@ def test_expect_one_timeout_keeps_partial_line(conn):
     assert bytes(conn._rx_buffer) == b"partial"
 
 
+def test_expect_raw_no_race_with_reader_trim(conn):
+    """Consume offsets must stay valid when the reader trims concurrently.
+
+    Reproduces the old snapshot/reacquire race: the snapshot and the prefix
+    deletion were two separate lock acquisitions, so the reader thread's
+    overflow trim could slip in between them and shift the offsets, silently
+    deleting live data after the match.  The hook fires on the *second*
+    acquisition only — which is the code shape that was buggy.  The fix does
+    snapshot+match+consume in a single hold, so it never reaches a second
+    acquisition and ``EF`` survives.
+    """
+
+    class _TrimmingLock:
+        """Real lock; injects a reader trim on the N-th acquire."""
+
+        def __init__(self, real, fire_on=2):
+            self._real = real
+            self._fire_on = fire_on
+            self._n = 0
+
+        def __enter__(self):
+            self._n += 1
+            if self._n == self._fire_on:  # reader drops "AB" mid-sequence
+                with self._real:
+                    del conn._rx_buffer[:2]
+            self._real.acquire()
+            return self
+
+        def __exit__(self, *exc):
+            self._real.release()
+
+    conn._rx_buffer.extend(b"ABCDEF")  # match b"CD" -> keep b"EF"
+    lock = _TrimmingLock(conn._rx_lock)
+    conn._rx_lock = lock
+
+    consumed, matched = conn._expect_raw(
+        re.compile(b"CD"), 1.0, consume_lines=False
+    )
+
+    assert matched == b"CD"
+    assert consumed == b"ABCD"
+    assert bytes(conn._rx_buffer) == b"EF"  # old code left b"" here
+    assert lock._n == 1  # single lock hold proves the fix's shape
+
+
 # ---------- read_all ----------
 
 def test_read_all_take_and_clear(conn):

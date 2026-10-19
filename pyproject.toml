@@ -40,6 +40,9 @@ mcp-gui = "mcp_tools.gui:main"
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = [
+    "hardware: needs a real board / serial port (see tests/e2e/test_hardware.py)",
+]
 
 [tool.ruff]
 # runtime\ 是安装器捆绑的可移动 Python（第三方代码），不参与本仓 lint

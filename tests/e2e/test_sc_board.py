@@ -186,6 +186,27 @@ async def test_file_pull_rejects_traversal(mcp, cfg, monkeypatch):
     assert "escapes work_dir" in str(exc.value)
 
 
+@pytest.mark.asyncio
+async def test_file_pull_failure_leaves_no_partial_file(mcp, cfg, monkeypatch):
+    """A failed transfer must not leave a half file in the TFTP root."""
+
+    def _failing_pull(**kwargs):
+        Path(kwargs["local_path"]).write_bytes(b"HALF")  # partial staging copy
+        raise RuntimeError("scp connection reset")
+
+    monkeypatch.setattr(
+        "mcp_tools.tools.remote_board.relay.pull_from_source", _failing_pull
+    )
+
+    with pytest.raises(Exception):
+        await mcp.call_tool(
+            "file_pull",
+            {"source_path": "/home/build/wa7220-g_nand.bin", "password": "pw"},
+        )
+
+    assert not (Path(cfg.work_dir) / "wa7220-g_nand.bin").exists()
+
+
 # ---------- tftp_control ----------
 
 @pytest.mark.asyncio

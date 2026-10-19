@@ -27,6 +27,45 @@ def mock_sftp() -> MagicMock:
     return MagicMock()
 
 
+class _FakeChannel:
+    """Minimal paramiko channel stand-in for execute().
+
+    ``recv_exit_status`` refuses to answer until both buffers are drained,
+    which mirrors the real hazard: asking for the exit status before the
+    channel window is drained deadlocks.  A test that regresses to the old
+    order therefore fails loudly instead of hanging the suite.
+    """
+
+    def __init__(self, out: bytes = b"", err: bytes = b"", exit_code: int = 0):
+        self._out = bytearray(out)
+        self._err = bytearray(err)
+        self._exit_code = exit_code
+
+    def recv_ready(self) -> bool:
+        return bool(self._out)
+
+    def recv(self, n: int) -> bytes:
+        chunk = bytes(self._out[:n])
+        del self._out[:n]
+        return chunk
+
+    def recv_stderr_ready(self) -> bool:
+        return bool(self._err)
+
+    def recv_stderr(self, n: int) -> bytes:
+        chunk = bytes(self._err[:n])
+        del self._err[:n]
+        return chunk
+
+    def exit_status_ready(self) -> bool:
+        return True
+
+    def recv_exit_status(self) -> int:
+        if self._out or self._err:
+            raise AssertionError("recv_exit_status() called before draining")
+        return self._exit_code
+
+
 @pytest.fixture
 def conn(mock_client, mock_sftp) -> SSHConnection:
     c = SSHConnection()
@@ -60,11 +99,10 @@ async def test_connect(conn, mock_client):
 @pytest.mark.asyncio
 async def test_execute_success(conn, mock_client):
     """execute returns command output with exit code."""
+    chan = _FakeChannel(out=b"hello world\n")
     stdout = MagicMock()
-    stdout.channel.recv_exit_status.return_value = 0
-    stdout.read.return_value = b"hello world\n"
+    stdout.channel = chan
     stderr = MagicMock()
-    stderr.read.return_value = b""
     mock_client.exec_command = MagicMock(return_value=(MagicMock(), stdout, stderr))
 
     async def _to_thread(fn, *args, **kwargs):
@@ -81,11 +119,10 @@ async def test_execute_success(conn, mock_client):
 @pytest.mark.asyncio
 async def test_execute_with_stderr(conn, mock_client):
     """execute includes stderr in output."""
+    chan = _FakeChannel(err=b"error msg", exit_code=1)
     stdout = MagicMock()
-    stdout.channel.recv_exit_status.return_value = 1
-    stdout.read.return_value = b""
+    stdout.channel = chan
     stderr = MagicMock()
-    stderr.read.return_value = b"error msg"
     mock_client.exec_command = MagicMock(return_value=(MagicMock(), stdout, stderr))
 
     async def _to_thread(fn, *args, **kwargs):
@@ -96,6 +133,31 @@ async def test_execute_with_stderr(conn, mock_client):
 
     assert "[stderr]" in result.output
     assert "error msg" in result.output
+
+
+@pytest.mark.asyncio
+async def test_execute_large_output_does_not_deadlock(conn, mock_client):
+    """Output larger than a channel window must still complete.
+
+    Regression guard for the recv_exit_status-before-read deadlock: the fake
+    channel refuses to report an exit status until fully drained, so the old
+    call order would raise here.
+    """
+    payload = b"x" * (256 * 1024)  # far beyond a typical window
+    chan = _FakeChannel(out=payload)
+    stdout = MagicMock()
+    stdout.channel = chan
+    stderr = MagicMock()
+    mock_client.exec_command = MagicMock(return_value=(MagicMock(), stdout, stderr))
+
+    async def _to_thread(fn, *args, **kwargs):
+        return fn()
+
+    with patch("asyncio.to_thread", side_effect=_to_thread):
+        result = await conn.execute("cat bigfile", timeout=10.0)
+
+    assert result.exit_code == 0
+    assert len(result.output) == len(payload)
 
 
 @pytest.mark.asyncio
