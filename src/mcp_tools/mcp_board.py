@@ -100,8 +100,9 @@ def _call_tool(name: str, arguments: dict[str, Any], timeout: float = 60.0) -> s
 def _print_result(result: str) -> None:
     """Print result and extract CONNECTION_ID on success."""
     print(result)
-    if result.startswith("Connected:"):
-        cid = result[len("Connected: "):]
+    first = result.splitlines()[0] if result.splitlines() else ""
+    if first.startswith("Connected:"):
+        cid = first[len("Connected: "):].strip()
         print(f"CONNECTION_ID={cid}", file=sys.stderr)
 
 
@@ -163,10 +164,11 @@ def cmd_ssh_disconnect(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 
 def cmd_serial_connect(args: argparse.Namespace) -> None:
+    # serial_connect takes no ``timeout`` argument (the tool signature is
+    # ``port, baudrate, capture_file``); passing one fails validation.
     kwargs: dict[str, Any] = {
         "port": args.port,
         "baudrate": args.baudrate,
-        "timeout": args.timeout,
     }
     result = _call_tool("serial_connect", kwargs, timeout=args.timeout + 5)
     _print_result(result)

@@ -29,6 +29,10 @@ class AppConfig:
             raise ValueError(f"Invalid port: {self.port}")
         if self.serial_rx_max_mb < 1:
             raise ValueError(f"Invalid serial_rx_max_mb: {self.serial_rx_max_mb}")
+        if self.reconnect_interval_s < 1:
+            raise ValueError(
+                f"Invalid reconnect_interval_s: {self.reconnect_interval_s}"
+            )
 
     def resolve_in_work_dir(self, name: str) -> Path:
         """Resolve *name* against ``work_dir`` and reject path traversal.

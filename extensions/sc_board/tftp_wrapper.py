@@ -38,17 +38,22 @@ class TFTPD32Wrapper:
             Path(directory).mkdir(parents=True, exist_ok=True)
 
             config = configparser.ConfigParser(strict=False)
-            config.read(self.ini_file)
+            # utf-8-sig tolerates a BOM and plain ASCII; without an explicit
+            # encoding configparser uses the locale codec (GBK on zh-CN),
+            # which raises UnicodeDecodeError on a UTF-8 ini.
+            config.read(self.ini_file, encoding="utf-8-sig")
 
             if "TFTPD32" not in config:
                 config["TFTPD32"] = {}
             config["TFTPD32"]["basedirectory"] = directory
 
-            with open(self.ini_file, "w") as configfile:
+            # Write WITHOUT a BOM: tftpd32.exe reads this ini as ANSI and
+            # a leading BOM would hide the [TFTPD32] section header.
+            with open(self.ini_file, "w", encoding="utf-8") as configfile:
                 config.write(configfile)
 
             return True
-        except OSError:
+        except (OSError, UnicodeDecodeError, configparser.Error):
             return False
 
     @staticmethod

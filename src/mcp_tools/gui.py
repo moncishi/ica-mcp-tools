@@ -474,7 +474,10 @@ class ControlPanel:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:  # pragma: no cover - unlikely
+                pass
         self._append_log("[GUI] 服务已停止\n")
         self.start_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")

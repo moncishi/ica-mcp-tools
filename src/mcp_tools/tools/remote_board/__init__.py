@@ -258,7 +258,12 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(name="serial_status")
     async def serial_status(port: str) -> dict:
-        """Probe whether a serial port exists and whether it is currently in use."""
+        """Probe whether a serial port exists and whether it is currently in use.
+
+        Note: the in-use check opens the port briefly, which toggles DTR/RTS.
+        Some boards reset on that signal, so avoid calling this on a device
+        whose state matters while a session is meant to stay untouched.
+        """
         import serial
 
         ports = [

@@ -16,6 +16,8 @@ import asyncio
 import base64
 import logging
 import os
+import shutil
+import tempfile
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -109,6 +111,12 @@ def register(mcp: FastMCP) -> None:
                 raise ToolError("start requires password")
             if not cfg.tunnel_forwards:
                 raise ToolError("tunnel_forwards is empty in config")
+            # A dropped-but-not-yet-reconnected instance still owns a live
+            # watchdog thread that keeps grabbing the forward ports.  Stop it
+            # before replacing the singleton, otherwise the old watchdog races
+            # the new one for the same ports.
+            if _tunnel is not None:
+                await asyncio.to_thread(_tunnel.stop)
             _tunnel = ReverseTunnel(cfg)
             try:
                 await asyncio.to_thread(_tunnel.start, password)
@@ -170,17 +178,23 @@ def register(mcp: FastMCP) -> None:
 
         from mcp_tools.tools.remote_board.relay import pull_from_source
 
+        # Download into a temp dir first, then move into work_dir.  work_dir
+        # is the TFTP root: a half-written artifact left there on a failed
+        # transfer would be served to the DUT as a corrupt firmware.
         try:
-            size, md5, sha256 = await asyncio.to_thread(
-                pull_from_source,
-                host=cfg.server_host,
-                port=22,
-                username=cfg.server_user,
-                password=password,
-                source_path=source_path,
-                local_path=str(target),
-                timeout=DEFAULT_PULL_TIMEOUT,
-            )
+            with tempfile.TemporaryDirectory(prefix="ica-mcp-pull-") as staging_dir:
+                staging = os.path.join(staging_dir, name)
+                size, md5, sha256 = await asyncio.to_thread(
+                    pull_from_source,
+                    host=cfg.server_host,
+                    port=22,
+                    username=cfg.server_user,
+                    password=password,
+                    source_path=source_path,
+                    local_path=staging,
+                    timeout=DEFAULT_PULL_TIMEOUT,
+                )
+                await asyncio.to_thread(shutil.move, staging, str(target))
         except Exception as exc:
             raise ToolError(f"file_pull failed: {exc}") from exc
 

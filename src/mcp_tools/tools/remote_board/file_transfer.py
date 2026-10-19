@@ -21,6 +21,22 @@ logger = logging.getLogger(__name__)
 _CHUNK_SIZE = 2000
 
 
+def _parse_int(text: str) -> int | None:
+    """First integer in *text*, or None when there is none.
+
+    ``wc -c`` over a chatty serial console can come back with the count
+    mixed into echoed output; taking the last numeric token would then be
+    wrong, so callers only act on a clean single-number answer.
+    """
+    tokens = text.split()
+    if len(tokens) == 1:
+        try:
+            return int(tokens[0])
+        except ValueError:
+            return None
+    return None
+
+
 async def upload_base64(
     transport: Any,
     local: str,
@@ -38,16 +54,32 @@ async def upload_base64(
     b64 = base64.b64encode(raw).decode("ascii")
     tmp = f"/tmp/__rb_upload_{int(start)}.b64"
 
-    # Write chunks to remote temp file.
-    for i in range(0, len(b64), _CHUNK_SIZE):
-        chunk = b64[i : i + _CHUNK_SIZE]
-        cmd = f"echo '{chunk}' >> {tmp}"
-        await transport.execute(cmd, timeout=30.0)
+    try:
+        # Write chunks to remote temp file.
+        for i in range(0, len(b64), _CHUNK_SIZE):
+            chunk = b64[i : i + _CHUNK_SIZE]
+            cmd = f"echo '{chunk}' >> {tmp}"
+            await transport.execute(cmd, timeout=30.0)
 
-    # Decode on remote.
-    await transport.execute(f"base64 -d {tmp} > {remote}", timeout=60.0)
-    # Clean up temp file.
-    await transport.execute(f"rm {tmp}", timeout=10.0)
+        # Verify the remote temp file got every base64 character.  Without
+        # this a dropped ``echo`` (flow control, line loss) silently produces
+        # a truncated file while the tool still reports success.
+        check = await transport.execute(f"wc -c < {tmp}", timeout=30.0)
+        remote_bytes = _parse_int(check.output)
+        if remote_bytes is not None and remote_bytes < len(b64):
+            raise RuntimeError(
+                f"remote temp file truncated: {remote_bytes} < {len(b64)} "
+                "base64 chars"
+            )
+
+        # Decode on remote.
+        await transport.execute(f"base64 -d {tmp} > {remote}", timeout=60.0)
+    finally:
+        # Always clean up the temp file, even when a step above failed.
+        try:
+            await transport.execute(f"rm {tmp}", timeout=10.0)
+        except Exception:  # cleanup must not mask the original error
+            logger.warning("upload_base64: failed to remove %s", tmp)
 
     duration = (time.monotonic() - start) * 1000
     return TransferResult(bytes_transferred=size, duration_ms=duration)

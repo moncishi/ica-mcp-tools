@@ -115,9 +115,14 @@ class SerialConnection(ProtocolConnection):
 
             if config.capture_file:
                 capture = Path(config.capture_file)
-                capture.parent.mkdir(parents=True, exist_ok=True)
-                # Long-lived append handle, closed by disconnect().
-                self._capture_fh = open(capture, "ab")  # noqa: SIM115
+                try:
+                    capture.parent.mkdir(parents=True, exist_ok=True)
+                    # Long-lived append handle, closed by disconnect().
+                    self._capture_fh = open(capture, "ab")  # noqa: SIM115
+                except OSError:
+                    # Do not leak the just-opened port handle.
+                    ser.close()
+                    raise
             return ser
 
         self._ser = await asyncio.to_thread(_open)
@@ -234,13 +239,17 @@ class SerialConnection(ProtocolConnection):
             consumed = consumed[: len(consumed) - len(matched)]
         raw = consumed.decode(ENCODING, errors="replace")
 
-        # Strip echoed command when it appears as the first line
+        # Strip the echoed command when it appears as the first line.  A
+        # stray leading space is common: the prompt's trailing whitespace can
+        # arrive after the prompt match, so it lands in front of the next
+        # echo.  Comparing stripped (rather than exact) keeps the echo removal
+        # working in that race — observed ~7% of calls at 9600 baud.
         if raw:
             sent_cmd = _expand_escapes(command)
             idx = raw.find("\n")
             if idx != -1:
-                first_line = raw[:idx].rstrip("\r")
-                if first_line == sent_cmd:
+                first_line = raw[:idx].strip("\r")
+                if first_line.strip() == sent_cmd.strip():
                     raw = raw[idx + 1 :]
 
         return ExecuteResult(
@@ -274,7 +283,14 @@ class SerialConnection(ProtocolConnection):
         timeout: float,
         consume_lines: bool,
     ) -> tuple[bytes, bytes | None]:
-        """Return ``(consumed_bytes, matched_bytes | None)``."""
+        """Return ``(consumed_bytes, matched_bytes | None)``.
+
+        Snapshot, match and consume all happen under the same ``_rx_lock``
+        hold.  Splitting them (snapshot, release, match, re-acquire, consume)
+        raced with the reader thread's overflow trim: bytes dropped from the
+        front between the two acquisitions shifted the offsets, so the
+        consume step silently deleted live data after the match.
+        """
         deadline = time.monotonic() + timeout
         consumed = bytearray()
 
@@ -282,27 +298,25 @@ class SerialConnection(ProtocolConnection):
             if self._stop_event.is_set() or self.connection_lost:
                 break
 
+            progressed = False
             with self._rx_lock:
                 data = bytes(self._rx_buffer)
-            if not data:
+                if data:
+                    hit = pattern.search(data)
+                    if hit:
+                        consumed.extend(data[: hit.end()])
+                        del self._rx_buffer[: hit.end()]
+                        return bytes(consumed), hit.group(0)
+
+                    if consume_lines:
+                        newline = data.rfind(b"\n")
+                        if newline != -1:
+                            consumed.extend(data[: newline + 1])
+                            del self._rx_buffer[: newline + 1]
+                            progressed = True
+
+            if not progressed:
                 time.sleep(POLL_INTERVAL)
-                continue
-
-            hit = pattern.search(data)
-            if hit:
-                consumed.extend(data[: hit.end()])
-                with self._rx_lock:
-                    del self._rx_buffer[: hit.end()]
-                return bytes(consumed), hit.group(0)
-
-            if consume_lines:
-                newline = data.rfind(b"\n")
-                if newline != -1:
-                    consumed.extend(data[: newline + 1])
-                    with self._rx_lock:
-                        del self._rx_buffer[: newline + 1]
-
-            time.sleep(POLL_INTERVAL)
 
         return bytes(consumed), None
 

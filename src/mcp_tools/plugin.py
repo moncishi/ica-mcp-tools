@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 import pkgutil
 import sys
 from pathlib import Path
@@ -31,6 +32,31 @@ class PluginProtocol(Protocol):
 def is_plugin(module: object) -> bool:
     """Return True if *module* exports a callable ``register``."""
     return hasattr(module, "register") and callable(module.register)
+
+
+def _module_within(module: object, scan: Path) -> bool:
+    """Return True when *module* was actually loaded from inside *scan*.
+
+    ``import_module`` resolves against all of ``sys.path``, so a plugin whose
+    name shadows a stdlib or third-party module (``json``, ``logging``) may
+    silently resolve to the wrong one.  Requiring the resolved file/path to
+    live under the scan directory turns that into an explicit skip.
+    """
+    locations: list[str] = []
+    file = getattr(module, "__file__", None)
+    if file:
+        locations.append(file)
+    locations.extend(str(p) for p in (getattr(module, "__path__", None) or []))
+
+    scan_norm = os.path.normcase(str(scan)) + os.sep
+    for loc in locations:
+        try:
+            loc_norm = os.path.normcase(str(Path(loc).resolve()))
+        except OSError:
+            continue
+        if loc_norm.startswith(scan_norm):
+            return True
+    return False
 
 
 def discover_user_plugins(
@@ -62,6 +88,15 @@ def discover_user_plugins(
             mod = importlib.import_module(module_name)
         except Exception:
             logger.warning("[SKIP] Plugin '%s': import failed", module_name, exc_info=True)
+            continue
+
+        if not _module_within(mod, scan):
+            logger.warning(
+                "[SKIP] Plugin '%s': resolved to %s, outside the scan path "
+                "(name shadows an existing module?)",
+                module_name,
+                getattr(mod, "__file__", "?"),
+            )
             continue
 
         if not is_plugin(mod):

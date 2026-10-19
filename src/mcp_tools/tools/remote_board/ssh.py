@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import paramiko
 from scp import SCPClient
@@ -24,8 +23,32 @@ from mcp_tools.tools.remote_board.protocol import (
 
 logger = logging.getLogger(__name__)
 
-# Shared executor across all SSH connections.
-_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ssh")
+
+def _load_private_key(path: str) -> paramiko.PKey | None:
+    """Load a private key for key-based auth, or None when not configured.
+
+    Returns None (rather than raising) when the file cannot be parsed, so the
+    caller falls through to password auth instead of failing the connect.
+    """
+    if not path:
+        return None
+    candidates = (
+        paramiko.RSAKey,
+        paramiko.Ed25519Key,
+        paramiko.ECDSAKey,
+    )
+    last_error: Exception | None = None
+    for key_type in candidates:
+        try:
+            return key_type.from_private_key_file(path)
+        except paramiko.PasswordRequiredException as exc:
+            last_error = exc  # encrypted key without passphrase: give up
+            break
+        except (paramiko.SSHException, OSError, ValueError) as exc:
+            last_error = exc
+            continue
+    logger.warning("SSH: could not load private key %s (%s)", path, last_error)
+    return None
 
 
 class SSHConnection(ProtocolConnection):
@@ -57,6 +80,7 @@ class SSHConnection(ProtocolConnection):
             transport.connect(
                 username=config.username,
                 password=config.password or None,
+                pkey=_load_private_key(config.private_key),
             )
 
             client._transport = transport
@@ -131,19 +155,54 @@ class SSHConnection(ProtocolConnection):
             self._assert_connected()
 
             def _exec():
-                stdin, stdout, stderr = self._client.exec_command(
+                _stdin, stdout, _stderr = self._client.exec_command(
                     command, timeout=timeout
                 )
-                exit_code = stdout.channel.recv_exit_status()
-                out = stdout.read().decode("utf-8", errors="replace")
-                err = stderr.read().decode("utf-8", errors="replace")
+                chan = stdout.channel
+                out_chunks: list[bytes] = []
+                err_chunks: list[bytes] = []
+
+                # Drain stdout/stderr concurrently BEFORE asking for the exit
+                # status.  paramiko's ``recv_exit_status()`` blocks without a
+                # timeout, and its docs warn that it hangs indefinitely when
+                # called before the channel window has been drained for large
+                # output.  Doing it the other way round is a deadlock: the
+                # status waits for the window, the window waits for a recv.
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    if chan.recv_ready():
+                        out_chunks.append(chan.recv(65536))
+                    elif chan.recv_stderr_ready():
+                        err_chunks.append(chan.recv_stderr(65536))
+                    elif chan.exit_status_ready():
+                        break
+                    else:
+                        time.sleep(0.01)
+
+                # Final sweep: whatever the loop did not catch (e.g. a burst
+                # that arrived right at the deadline) still gets collected.
+                while chan.recv_ready():
+                    out_chunks.append(chan.recv(65536))
+                while chan.recv_stderr_ready():
+                    err_chunks.append(chan.recv_stderr(65536))
+
+                # Window is drained now, so this cannot hang.
+                exit_code = chan.recv_exit_status()
+                out = b"".join(out_chunks).decode("utf-8", errors="replace")
+                err = b"".join(err_chunks).decode("utf-8", errors="replace")
                 return out, err, exit_code
 
             try:
                 out, err, exit_code = await asyncio.to_thread(_exec)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - must return a result
+                # Any failure still returns an ExecuteResult so callers do
+                # not have to handle a raised exception here.  Only a real
+                # timeout is flagged as one; an auth drop / channel error /
+                # broken pipe is not a timeout and must not look like one.
                 return ExecuteResult(
-                    output=str(exc), exit_code=-1, timed_out=True
+                    output=str(exc),
+                    exit_code=-1,
+                    timed_out=isinstance(exc, TimeoutError),
                 )
 
             output = out
