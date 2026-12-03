@@ -19,6 +19,12 @@ env/
 winvenv/
 .winvenv/
 
+# Bundled portable Python runtime used as the installer payload
+# (installer/ica-mcp-server.iss:41 packs runtime\python\*).  It is a
+# third-party build artefact, not source: keep it on disk for packaging but
+# out of git (180+ MB, 7500+ files of CPython stdlib).
+runtime/
+
 # IDE
 .vscode/
 .idea/
@@ -28,6 +34,9 @@ winvenv/
 # OS
 .DS_Store
 Thumbs.db
+# Windows "downloaded from internet" NTFS alternate data streams —
+# these live inside the tracked binary itself and must never be committed.
+*:Zone.Identifier
 
 # Project specific
 hf-cache/
@@ -36,6 +45,18 @@ chromadb_data/
 
 # Config with secrets - keep template, ignore actual
 config/mcp-server.config.json
+
+# Node (thirdparty/worker relay worker)
+thirdparty/worker/node_modules/
+thirdparty/worker/.wrangler/
+thirdparty/worker/.dev.vars
+
+# Developer-local agent/tool configuration — not project source.
+# NOTE: .agents/skills/ and .agents/sort-out.config.txt stay tracked on
+# purpose (they document the doc-maintenance workflow); only the per-developer
+# sub-agent profiles and the Command Code local state are ignored.
+.commandcode/
+.agents/agents/
 
 # sort-out local backup
 docs-backup/

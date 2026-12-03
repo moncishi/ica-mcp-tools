@@ -1,0 +1,41 @@
+# Line-ending policy.
+#
+# The repo is developed on Windows but the Worker (thirdparty/worker) and any
+# Linux/WSL checkout must agree byte-for-byte.  Without this file git falls back
+# to each machine's core.autocrlf, so the same commit produced LF on Linux and
+# CRLF on Windows — which showed up as spurious "LF will be replaced by CRLF"
+# warnings whenever Worker sources were added.
+#
+# Text files live as LF in the index and are checked out as LF everywhere.
+* text=auto eol=lf
+
+# Windows-only tooling that expects CRLF to behave predictably.
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.ps1   text eol=crlf
+*.iss   text eol=crlf
+*.ini   text eol=crlf
+
+# Binaries: never attempt text conversion.
+*.exe   binary
+*.dll   binary
+*.chm   binary
+*.ico   binary
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.zip   binary
+# Office/zip-container documents (OOXML is a zip archive; text conversion
+# would corrupt them — docs/langchain-*.docx is the live case here).
+*.docx  binary
+*.xlsx  binary
+*.pptx  binary
+*.doc   binary
+*.xls   binary
+*.pdf   binary
+
+# Bundled portable Python runtime = installer payload, not source.  It is
+# git-ignored (see .gitignore) and must never be normalised if it is ever
+# force-added on a packaging machine.
+runtime/** -text
