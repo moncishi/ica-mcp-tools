@@ -1,6 +1,6 @@
 [project]
 name = "mcp-tool-collection"
-version = "0.0.8"
+version = "0.0.9"
 description = "Python MCP tool collection: remote board control over SSH and serial"
 requires-python = ">=3.10"
 dependencies = [
