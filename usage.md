@@ -129,9 +129,9 @@ serial_disconnect(connection_id="COM3")
 | `poe_password` | string | `""` | PoE 交换机登录密码（本地填写；服务端自动执行 `securityEncode` 混淆） |
 | `poe_ports` | array | `[]` | 1–4 口与板卡串口/IP 映射：`[{"port": 1, "serial": "COM3", "ip": "192.168.1.10"}]` |
 | `relay_enabled` | bool | false | 是否后台运行公网中转客户端（`server.py` 启动时自动连接） |
-| `relay_worker_url` | string | `""` | `dc-cloudflare-server` Worker 的 WebSocket 地址（如 `wss://dc.monci.top/device/connect`） |
-| `relay_token` | string | `""` | Test PC 接入 Worker 的设备 token（可在 `<origin>/admin` 后台一键生成，或与 Worker 的 `DEVICE_TOKENS_JSON` / `DEVICE_TOKEN` 一致） |
-| `relay_name` | string | `""` | 本机身份名（仅 `A-Za-z0-9_-`，空 = `default`）；多台 Test PC 时每台唯一 |
+| `relay_worker_url` | string | `""` | Worker 地址 `WORKER_WS_URL`（如 `wss://dc.monci.top/device/connect`，兼容别名 `worker_ws_url`） |
+| `relay_token` | string | `""` | 设备 Token `DEVICE_TOKEN`（来自 `<origin>/admin` 后台或 Worker Secrets，兼容别名 `device_token`） |
+| `relay_name` | string | `""` | 设备 ID `deviceId`（仅 `A-Za-z0-9_-`，空 = `default`，兼容别名 `device_id`）；客户端显示名为 `Ica-mcp-<deviceId>` |
 | `relay_local_url` | string | `http://127.0.0.1:3456/mcp` | 被中转的本地 FastMCP 地址 |
 | `relay_local_token` | string | `""` | 本地服务 `X-MCP-Token`（`token` 为空时无需设置） |
 
@@ -143,7 +143,7 @@ serial_disconnect(connection_id="COM3")
 
 Remote PC 与 Test PC 不在同一局域网、双方都没有公网 IPv4 时，通过 Cloudflare Worker 中转访问 MCP 服务。Test PC 主动出站连 Worker 的 WebSocket，因此无需端口映射；Worker 不感知 MCP 协议，工具列表由 Test PC 本地服务决定。
 
-公网链接推导规则：将 `relay_worker_url`（如 `wss://dc.monci.top/device/connect`）的 `wss://` 换成 `https://` 并去掉路径得到 `<origin>`；`relay_name`（GUI 中的“本机身份名”）为空或 `default` 时客户端填 `<origin>/mcp`，填写具体设备名（如 `a003721`）时填 `<origin>/d/<relay_name>/mcp`；在线状态检查为 `<origin>/health?deviceId=<relay_name>`，设备 Token 管理后台为 `<origin>/admin`。GUI「帮助」页也会按当前设置实时推导出上述链接并展示完整 OAuth 2.1 接入参数。详细配置与错误定位见 [MCP-TOOLS.md 的「服务端与客户端配置」](MCP-TOOLS.md#服务端与客户端配置)。常用命令：
+公网链接推导规则：将 `relay_worker_url`（如 `wss://dc.monci.top/device/connect`）的 `wss://` 换成 `https://` 并去掉路径得到 `<origin>`；`relay_name`（GUI 显示 `设备 ID deviceId`）为空或 `default` 时客户端填 `<origin>/mcp`（显示 `Ica-mcp-default`），填写具体设备名（如 `a003721`）时填 `<origin>/d/<relay_name>/mcp`（显示 `Ica-mcp-a003721`）；在线状态检查为 `<origin>/health?deviceId=<relay_name>`，设备 Token 管理后台为 `<origin>/admin`。GUI「帮助」页也会按当前设置实时推导出上述链接并展示完整 OAuth 2.1 接入参数。详细配置与错误定位见 [MCP-TOOLS.md 的「服务端与客户端配置」](MCP-TOOLS.md#服务端与客户端配置)。常用命令：
 
 ```powershell
 # Test PC 侧：relay_enabled=true 时 server 启动会自动后台连接；也可独立运行

@@ -30,7 +30,7 @@ from urllib.parse import urlsplit, urlunsplit
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from mcp_tools.config import AppConfig
+from mcp_tools.config import AppConfig, format_server_name
 
 try:
     import httpx
@@ -72,10 +72,10 @@ FORM_FIELDS: tuple[tuple[str, str], ...] = (
     ("poe_host", "PoE 交换机地址"),
     ("poe_user", "PoE 用户名"),
     ("poe_password", "PoE 密码"),
-    ("relay_enabled", "公网中转 (启用/禁用)"),
-    ("relay_worker_url", "中转 Worker 地址 (wss://…/device/connect)"),
-    ("relay_token", "中转接入 token"),
-    ("relay_name", "本机身份名 (多台时唯一，留空=default)"),
+    ("relay_enabled", "公网桥接 (relay_enabled)"),
+    ("relay_worker_url", "Worker 地址 WORKER_WS_URL (wss://…/device/connect)"),
+    ("relay_token", "设备 Token DEVICE_TOKEN (来自 /admin)"),
+    ("relay_name", "设备 ID deviceId (relay_name，留空=default)"),
 )
 
 # 设置分页按功能域分组展示，控制台不再堆砌表单项
@@ -99,7 +99,7 @@ SETTINGS_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("poe_enabled", "poe_host", "poe_user", "poe_password"),
     ),
     (
-        "公网中转与反向隧道",
+        "公网桥接 (dc-cloudflare-server) 与反向隧道",
         ("relay_enabled", "relay_worker_url", "relay_token", "relay_name"),
     ),
 )
@@ -506,6 +506,7 @@ def derive_connection_info(cfg: dict[str, Any] | None = None) -> dict[str, str]:
         "origin": origin_display,
         "has_worker_url": "1" if origin else "0",
         "device_id": device_id,
+        "server_name": format_server_name(device_id),
         "public_mcp_url": public_mcp_url,
         "health_url": f"{origin_display}/health?deviceId={device_id}",
         "admin_url": f"{origin_display}/admin",
@@ -528,17 +529,18 @@ def build_connection_guide(cfg: dict[str, Any] | None = None) -> str:
     device_id = info["device_id"]
     lines = [
         "【一、按当前设置自动推导的连接地址】",
+        f"  MCP 显示名称        : {info['server_name']}",
         f"  公网 MCP Server URL : {info['public_mcp_url']}",
         f"  设备在线状态检查    : {info['health_url']}  (bridgeOnline=true 即在线)",
         f"  设备与 Token 后台   : {info['admin_url']}  (管理密码 + 手机 2FA 登录)",
         f"  局域网直连 URL      : {info['lan_mcp_url']}  (本机: {info['local_mcp_url']})",
         "",
         "【二、公网链接推导规则】",
-        "  1. 取「设置 → 中转 Worker 地址」(如 wss://dc.monci.top/device/connect)，",
+        "  1. 取「设置 → Worker 地址 WORKER_WS_URL」(如 wss://dc.monci.top/device/connect)，",
         "     将 wss:// 换成 https:// 并去掉路径，得到根域名 <origin>。",
-        "  2. 「本机身份名」(配置键 relay_name) 留空或填 default 时：",
+        "  2. 「设备 ID deviceId」(配置键 relay_name) 留空或填 default 时：",
         f"     MCP URL = {origin}/mcp",
-        "  3. 「本机身份名」填写了具体设备名 (如 a003721，仅允许字母/数字/_/-) 时：",
+        "  3. 「设备 ID deviceId」填写了具体设备名 (如 a003721，仅允许字母/数字/_/-) 时：",
         f"     MCP URL = {origin}/d/<本机身份名>/mcp",
         "  4. 健康检查固定为：<origin>/health?deviceId=<本机身份名>",
         "  5. 设备管理后台固定为：<origin>/admin（可在网页中新增/重置/删除 relay_token）",

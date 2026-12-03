@@ -33,7 +33,7 @@ import websockets
 from websockets.exceptions import ConnectionClosed
 
 from mcp_tools import __version__
-from mcp_tools.config import AppConfig, load_config
+from mcp_tools.config import AppConfig, format_server_name, load_config
 
 logger = logging.getLogger(__name__)
 
@@ -359,7 +359,7 @@ class RelayClient:
     async def _fetch_hello_info(self) -> dict[str, Any]:
         """Probe local FastMCP ``initialize`` for serverInfo & capabilities."""
         fallback: dict[str, Any] = {
-            "serverInfo": {"name": "ica-mcp-tools", "version": __version__},
+            "serverInfo": {"name": format_server_name(self._config.relay_name), "version": __version__},
             "capabilities": {"tools": {}},
         }
         payload = {

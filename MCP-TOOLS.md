@@ -152,15 +152,15 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 }
 ```
 
-- `relay_name`：本机设备 ID（作为 `?deviceId=<relay_name>` 上报，仅 `A-Za-z0-9_-`，空 = `default`）；多台 Test PC 时**每台唯一**。
+- `relay_name`（GUI 显示为 **设备 ID `deviceId`**，兼容 JSON 别名 `device_id`）：作为 `?deviceId=<relay_name>` 上报给 Worker，同时决定客户端显示的 MCP 服务名 **`Ica-mcp-<deviceId>`**（如 `a003721` 显示为 `Ica-mcp-a003721`，留空为 `Ica-mcp-default`）。
 - `relay_local_token`：本地服务 `token` 非空时填同一个值，空则留空（在 GUI 中保存配置时会自动与本地 `port`/`token` 联动同步）。
 - `relay_enabled: true` 时 `python -m mcp_tools.server`（或 GUI 一键启动）会自动在后台连接；也可独立运行 `python -m mcp_tools.relay_client`。日志出现 `Bridge connected: wss://…/device/connect?deviceId=…` 即接入成功。
 
 **公网链接推导规则**（GUI「帮助」页也会按当前设置实时自动推导并支持一键复制）：
 
 1. 取 `relay_worker_url`（例如 `wss://dc.monci.top/device/connect`），将 `wss://` 换成 `https://` 并去掉路径，得到根域名 `<origin>`（如 `https://dc.monci.top`）。
-2. **`relay_name`（GUI 中的“本机身份名”）留空或为 `default`**：MCP URL 为 `<origin>/mcp`。
-3. **`relay_name` 填写了具体名称（如 `a003721`）**：MCP URL 为 `<origin>/d/<relay_name>/mcp`（即 `https://dc.monci.top/d/a003721/mcp`）。
+2. **`relay_name`（GUI 显示 `设备 ID deviceId`）留空或为 `default`**：MCP URL 为 `<origin>/mcp`，服务显示名为 `Ica-mcp-default`。
+3. **`relay_name` 填写了具体名称（如 `a003721`）**：MCP URL 为 `<origin>/d/<relay_name>/mcp`（即 `https://dc.monci.top/d/a003721/mcp`），服务显示名为 `Ica-mcp-a003721`。
 4. **健康检查 URL**：`<origin>/health?deviceId=<relay_name>`（返回 `"bridgeOnline": true` 即该 Test PC 已在线）。
 5. **设备与 Token 管理后台**：`<origin>/admin`（使用 Worker 管理密码 + 手机 2FA 动态码登录，可直接在网页中新增/重置/删除设备 `relay_token`、查看在线设备或吊销 OAuth 授权，无需手动编辑 Cloudflare Secrets）。
 

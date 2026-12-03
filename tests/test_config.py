@@ -213,3 +213,23 @@ class TestResolveInWorkDir:
         got = cfg.resolve_in_work_dir(upper)
 
         assert str(got).lower().startswith(str(tmp_path.resolve()).lower())
+
+
+def test_format_server_name_and_unified_aliases(tmp_path):
+    from mcp_tools.config import AppConfig, format_server_name, load_config
+
+    assert format_server_name("a003721") == "Ica-mcp-a003721"
+    assert format_server_name("") == "Ica-mcp-default"
+    assert AppConfig(relay_name="a003721").mcp_server_name == "Ica-mcp-a003721"
+    assert AppConfig().device_id == "default"
+
+    cfg_file = tmp_path / "alias.json"
+    cfg_file.write_text(
+        '{"worker_ws_url": "wss://dc.monci.top/device/connect", "device_token": "tok", "device_id": "lab-1"}',
+        encoding="utf-8",
+    )
+    loaded = load_config(cfg_file)
+    assert loaded.relay_worker_url == "wss://dc.monci.top/device/connect"
+    assert loaded.relay_token == "tok"
+    assert loaded.relay_name == "lab-1"
+    assert loaded.mcp_server_name == "Ica-mcp-lab-1"

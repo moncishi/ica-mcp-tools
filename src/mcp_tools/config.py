@@ -10,6 +10,13 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 
+
+def format_server_name(device_id: str) -> str:
+    """Build MCP serverInfo.name shown in clients (e.g. Ica-mcp-a003721)."""
+    clean = (device_id or "").strip() or "default"
+    return f"Ica-mcp-{clean}"
+
+
 @dataclass
 class AppConfig:
     port: int = 3456
@@ -43,6 +50,16 @@ class AppConfig:
     # 作为 deviceId 查询参数上报，远程通过 /d/<relay_name>/mcp 访问
     relay_local_url: str = "http://127.0.0.1:3456/mcp"  # 本地 FastMCP 服务
     relay_local_token: str = ""  # 本地服务 X-MCP-Token（空 = 不鉴权）
+
+    @property
+    def device_id(self) -> str:
+        """Normalized deviceId reported to dc-cloudflare-server Worker."""
+        return (self.relay_name or "").strip() or "default"
+
+    @property
+    def mcp_server_name(self) -> str:
+        """Public MCP serverInfo.name derived from device_id."""
+        return format_server_name(self.device_id)
 
     def __post_init__(self) -> None:
         if self.port < 1 or self.port > 65535:
@@ -160,6 +177,13 @@ def load_config(path: str | None = None) -> AppConfig:
             # utf-8-sig tolerates the BOM Windows editors often add
             with open(candidate, encoding="utf-8-sig") as fh:
                 data = json.load(fh)
+            if isinstance(data, dict):
+                if not data.get("relay_worker_url") and data.get("worker_ws_url"):
+                    data["relay_worker_url"] = data["worker_ws_url"]
+                if not data.get("relay_token") and data.get("device_token"):
+                    data["relay_token"] = data["device_token"]
+                if not data.get("relay_name") and data.get("device_id"):
+                    data["relay_name"] = data["device_id"]
             return AppConfig(**{k: v for k, v in data.items() if k in known})
 
     return AppConfig()

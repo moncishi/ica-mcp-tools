@@ -359,6 +359,7 @@ def test_derive_connection_info_named_device():
     assert info["origin"] == "https://dc.monci.top"
     assert info["has_worker_url"] == "1"
     assert info["device_id"] == "a003721"
+    assert info["server_name"] == "Ica-mcp-a003721"
     assert info["public_mcp_url"] == "https://dc.monci.top/d/a003721/mcp"
     assert info["health_url"] == "https://dc.monci.top/health?deviceId=a003721"
     assert info["admin_url"] == "https://dc.monci.top/admin"
@@ -373,6 +374,7 @@ def test_derive_connection_info_default_and_empty_worker():
         {"relay_worker_url": "ws://localhost:8787/device/connect", "relay_name": ""}
     )
     assert default_info["origin"] == "http://localhost:8787"
+    assert default_info["server_name"] == "Ica-mcp-default"
     assert default_info["public_mcp_url"] == "http://localhost:8787/mcp"
     assert default_info["health_url"] == "http://localhost:8787/health?deviceId=default"
 
@@ -388,6 +390,7 @@ def test_build_connection_guide_contains_derived_urls_and_oauth():
             "relay_name": "a003721",
         }
     )
+    assert "Ica-mcp-a003721" in guide
     assert "https://dc.monci.top/d/a003721/mcp" in guide
     assert "https://dc.monci.top/health?deviceId=a003721" in guide
     assert "https://dc.monci.top/admin" in guide

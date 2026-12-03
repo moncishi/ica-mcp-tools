@@ -28,7 +28,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware.middleware import Middleware
 
-from mcp_tools.config import AppConfig, load_config, set_config
+from mcp_tools.config import AppConfig, format_server_name, load_config, set_config
 from mcp_tools.shared.interaction_log import (
     get_interaction_logger,
     init_interaction_logs,
@@ -208,7 +208,7 @@ def create_app(config: AppConfig | None = None) -> FastMCP:
     set_config(config)
 
     app = FastMCP(
-        "ica-mcp-tools",
+        format_server_name(config.relay_name),
         lifespan=lifespan_factory(config),
     )
     app.add_middleware(ParamHintsMiddleware(app))
