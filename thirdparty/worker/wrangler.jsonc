@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "testpc-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-09",
+  "compatibility_flags": ["nodejs_compat"],
+  "routes": [
+    { "pattern": "relay.monci.top", "custom_domain": true }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RELAY",
+        "class_name": "RelayDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["RelayDO"]
+    }
+  ],
+  // 敏感值不入库：MCP_API_KEY / RELAY_TOKEN 用 `wrangler secret put` 注入
+  // （本地开发用 .dev.vars，见 .gitignore）。运行时经 env.MCP_API_KEY /
+  // env.RELAY_TOKEN 读取，与 vars 行为一致。
+  "observability": {
+    "enabled": true
+  }
+}
