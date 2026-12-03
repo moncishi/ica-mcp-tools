@@ -196,7 +196,7 @@ def register(mcp: FastMCP) -> None:
             host: Hostname or IP address.
             port: SSH port (default 22).
             username: Login username.
-            password: Login password.
+            password: Login password (leave empty for passwordless devices such as OpenWrt/Dropbear root without password).
             private_key: Optional path to private key file on the server host.
             timeout: Connection timeout in seconds.
         """

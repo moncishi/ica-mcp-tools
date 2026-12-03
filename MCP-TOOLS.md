@@ -233,7 +233,7 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 | `host` | str | 必填 | 目标主机 IP 或域名 |
 | `port` | int | `22` | SSH 端口 |
 | `username` | str | `""` | 登录用户名 |
-| `password` | str | `""` | 登录密码 |
+| `password` | str | `""` | 登录密码（无密码设备如 OpenWrt/Dropbear 默认 `root` 直接留空，自动按 `none` → 空密码 → `keyboard-interactive` 认证） |
 | `private_key` | str | `""` | 可选：server 主机上的 SSH 私钥文件路径 |
 | `timeout` | float | `30.0` | 连接超时（秒） |
 

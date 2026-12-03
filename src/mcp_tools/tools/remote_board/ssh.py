@@ -70,6 +70,62 @@ def _load_private_key(path: str) -> paramiko.PKey | None:
     return None
 
 
+def _authenticate_transport(
+    transport: paramiko.Transport,
+    config: ConnectionConfig,
+    pkey: paramiko.PKey | None = None,
+) -> None:
+    """Authenticate an already-started Paramiko Transport.
+
+    Supports:
+    - Private key auth (with optional fallback to non-empty password)
+    - Standard non-empty password auth
+    - Passwordless login (e.g. OpenWrt / Dropbear root without password):
+      tries ``auth_none`` -> empty ``auth_password("", "")`` ->
+      empty ``keyboard-interactive``.
+    """
+    username = config.username
+    if pkey is not None:
+        try:
+            transport.auth_publickey(username, pkey)
+            return
+        except paramiko.AuthenticationException:
+            if not config.password:
+                raise
+
+    if config.password:
+        transport.auth_password(username, config.password)
+        return
+
+    # Passwordless path (username only, no password / no private key)
+    last_exc: Exception | None = None
+    attempts = (
+        ("none", lambda: transport.auth_none(username)),
+        ("empty-password", lambda: transport.auth_password(username, "")),
+        (
+            "keyboard-interactive",
+            lambda: transport.auth_interactive(
+                username, lambda _title, _instr, prompts: ["" for _ in prompts]
+            ),
+        ),
+    )
+    for method_name, fn in attempts:
+        try:
+            fn()
+            if transport.is_authenticated():
+                logger.info("SSH: passwordless auth succeeded via %s for %s", method_name, username)
+                return
+        except paramiko.AuthenticationException as exc:
+            last_exc = exc
+            logger.debug("SSH: passwordless auth %s rejected: %s", method_name, exc)
+
+    if last_exc is not None:
+        raise last_exc
+    raise paramiko.AuthenticationException(
+        f"SSH passwordless authentication failed for user {username!r}"
+    )
+
+
 class SSHConnection(ProtocolConnection):
     """Paramiko SSH connection with per-connection lock."""
 
@@ -107,10 +163,17 @@ class SSHConnection(ProtocolConnection):
         self._timeout = config.timeout
         self.connection_lost = False
 
-        def _connect():
+        def _attach_transport(transport: paramiko.Transport) -> paramiko.SSHClient:
             client = paramiko.SSHClient()
             client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            client._transport = transport
+            client._policy = paramiko.AutoAddPolicy()
+            client._host_keys = client._system_host_keys
+            client._connected = True
+            transport.set_keepalive(30)
+            return client
 
+        def _connect():
             # Configure transport with compatible algorithms for dropbear (OpenWrt)
             transport = paramiko.Transport((config.host, config.port))
             transport.local_version = "SSH-2.0-OpenSSH_8.9"
@@ -121,22 +184,29 @@ class SSHConnection(ProtocolConnection):
                 'kex': ['ecdh-sha2-nistp256', 'ecdh-sha2-nistp384', 'ecdh-sha2-nistp521'],
             }
 
-            transport.connect(
-                username=config.username,
-                password=config.password or None,
-                pkey=_load_private_key(config.private_key),
-            )
+            try:
+                transport.start_client(timeout=config.timeout)
+                _authenticate_transport(
+                    transport, config, pkey=_load_private_key(config.private_key)
+                )
+            except Exception:
+                transport.close()
+                raise
 
-            client._transport = transport
-            client._policy = paramiko.AutoAddPolicy()
-            client._host_keys = client._system_host_keys
-            client._connected = True
-
-            transport.set_keepalive(30)
-            return client
+            return _attach_transport(transport)
 
         def _connect_simple():
             """Fallback: simple connect without custom transport config."""
+            if not config.password and not config.private_key:
+                transport = paramiko.Transport((config.host, config.port))
+                try:
+                    transport.start_client(timeout=config.timeout)
+                    _authenticate_transport(transport, config, pkey=None)
+                except Exception:
+                    transport.close()
+                    raise
+                return _attach_transport(transport)
+
             client = paramiko.SSHClient()
             client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
             client.connect(

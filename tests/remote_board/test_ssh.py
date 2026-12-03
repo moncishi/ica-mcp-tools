@@ -492,3 +492,78 @@ async def test_ssh_tools_work_dir_boundary_and_cleanup(monkeypatch, tmp_path):
     with pytest.raises(ToolError, match="Disconnect failed"):
         await app.call_tool("ssh_disconnect", {"connection_id": "ssh://10.0.0.3:22"})
     assert get_connection("ssh://10.0.0.3:22") is None
+
+
+class TestPasswordlessAuth:
+    """Passwordless SSH (username-only, e.g. OpenWrt/Dropbear root without password)."""
+
+    def test_auth_none_succeeds_first(self):
+        from mcp_tools.tools.remote_board.ssh import _authenticate_transport
+
+        transport = MagicMock()
+        transport.is_authenticated.return_value = True
+        cfg = ConnectionConfig(protocol="ssh", host="192.168.1.1", username="root", password="")
+
+        _authenticate_transport(transport, cfg)
+
+        transport.auth_none.assert_called_once_with("root")
+        transport.auth_password.assert_not_called()
+        transport.auth_interactive.assert_not_called()
+
+    def test_fallback_to_empty_password_when_auth_none_rejected(self):
+        import paramiko
+        from mcp_tools.tools.remote_board.ssh import _authenticate_transport
+
+        transport = MagicMock()
+        transport.auth_none.side_effect = paramiko.BadAuthenticationType("rejected", ["password"])
+        transport.is_authenticated.return_value = True
+        cfg = ConnectionConfig(protocol="ssh", host="192.168.1.1", username="root", password="")
+
+        _authenticate_transport(transport, cfg)
+
+        transport.auth_none.assert_called_once_with("root")
+        transport.auth_password.assert_called_once_with("root", "")
+        transport.auth_interactive.assert_not_called()
+
+    def test_fallback_to_keyboard_interactive_when_none_and_empty_password_rejected(self):
+        import paramiko
+        from mcp_tools.tools.remote_board.ssh import _authenticate_transport
+
+        transport = MagicMock()
+        transport.auth_none.side_effect = paramiko.AuthenticationException("no none")
+        transport.auth_password.side_effect = paramiko.AuthenticationException("no password")
+        transport.is_authenticated.return_value = True
+        cfg = ConnectionConfig(protocol="ssh", host="192.168.1.1", username="root", password="")
+
+        _authenticate_transport(transport, cfg)
+
+        transport.auth_none.assert_called_once_with("root")
+        transport.auth_password.assert_called_once_with("root", "")
+        transport.auth_interactive.assert_called_once()
+        # Verify handler returns empty strings matching prompt count
+        handler = transport.auth_interactive.call_args[0][1]
+        assert handler("", "", [("Password:", False)]) == [""]
+
+    def test_all_passwordless_methods_fail_raises(self):
+        import paramiko
+        from mcp_tools.tools.remote_board.ssh import _authenticate_transport
+
+        transport = MagicMock()
+        transport.auth_none.side_effect = paramiko.AuthenticationException("no none")
+        transport.auth_password.side_effect = paramiko.AuthenticationException("no empty pw")
+        transport.auth_interactive.side_effect = paramiko.AuthenticationException("no kbd")
+        cfg = ConnectionConfig(protocol="ssh", host="192.168.1.1", username="root", password="")
+
+        with pytest.raises(paramiko.AuthenticationException, match="no kbd"):
+            _authenticate_transport(transport, cfg)
+
+    def test_non_empty_password_uses_password_auth_directly(self):
+        from mcp_tools.tools.remote_board.ssh import _authenticate_transport
+
+        transport = MagicMock()
+        cfg = ConnectionConfig(protocol="ssh", host="192.168.1.1", username="root", password="secret")
+
+        _authenticate_transport(transport, cfg)
+
+        transport.auth_password.assert_called_once_with("root", "secret")
+        transport.auth_none.assert_not_called()
