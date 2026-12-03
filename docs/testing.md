@@ -24,7 +24,7 @@ ruff check .
 
 ## 现状与约定
 
-- **282 non-hardware test defs + 22 hardware**（默认 skip，总计 304 静态定义；Windows `winvenv` 实测 282 passed + 22 skipped）across `tests/`, `tests/remote_board/`, `tests/e2e/`
+- **283 non-hardware test defs + 22 hardware**（默认 skip，总计 305 静态定义；Windows `winvenv` 实测 283 passed + 22 skipped）across `tests/`, `tests/remote_board/`, `tests/e2e/`
 - `pytest-asyncio` with `asyncio_mode = "auto"` — no `@pytest.mark.asyncio` decorator needed (but present in some tests)
 - E2E tests (`tests/e2e/`) verify FastMCP 4.x contract: `ToolError` → `isError=True`, stateless multi-call, unknown tool → `NotFoundError`；另含 token/client-id 中间件（`test_auth.py`）、参数提示 middleware（`test_param_hint.py`）与 `sc_board` 插件（`test_sc_board.py`）
 - 纯 Python 内置 TFTP 服务与双轨 `tftp_backend` 切换（真实回环 UDP RRQ/WRQ、`blksize`/`tsize`、510 字节 WRQ EOF 边界、目录穿越拒绝、畸形报文容错）见 `tests/test_builtin_tftp.py`

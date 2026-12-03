@@ -398,3 +398,22 @@ def test_build_connection_guide_contains_derived_urls_and_oauth():
     assert "https://dc.monci.top/authorize" in guide
     assert "https://dc.monci.top/token" in guide
     assert "STATIC_CLIENTS_JSON" in guide
+
+
+def test_build_settings_creates_tunnel_text_and_poe_port_vars():
+    panel = _make_panel()
+    panel.settings_tab = MagicMock()
+    panel.entries = {}
+    panel._reload_form = MagicMock()
+    panel._save = MagicMock()
+
+    with (
+        patch.object(gui, "tk"),
+        patch.object(gui, "ttk"),
+        patch.object(gui, "discover_serial_port_names", return_value=["COM3"]),
+    ):
+        panel._build_settings()
+
+    assert hasattr(panel, "tunnel_text")
+    assert set(panel.poe_port_vars.keys()) == {1, 2, 3, 4}
+    assert set(panel.entries.keys()) == {k for k, _ in gui.FORM_FIELDS}

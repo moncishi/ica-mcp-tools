@@ -980,9 +980,9 @@ class ControlPanel:
                 card.columnconfigure(col, weight=1)
 
             extra_row = (len(keys) + 1) // 2
-            if group_title == "PoE 交换机电源控制":
+            if "poe_enabled" in keys:
                 self._build_poe_map_grid(card, extra_row, port_choices)
-            elif group_title == "公网中转与反向隧道":
+            elif "relay_enabled" in keys:
                 ttk.Label(card, text="隧道转发表 (JSON)").grid(
                     row=extra_row, column=0, sticky="ne", padx=(8, 6), pady=4
                 )
