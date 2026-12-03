@@ -107,6 +107,56 @@ def _compile_pattern(pattern: object) -> re.Pattern[bytes]:
     raise ValueError(f"Unsupported pattern type: {type(pattern)}")
 
 
+_ANSI_BYTES_RE = re.compile(
+    rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])"
+)
+
+
+def _strip_ansi_bytes(data: bytes) -> bytes:
+    """Strip ANSI CSI/OSC escape sequences while preserving line terminators."""
+    if b"\x1b" not in data:
+        return data
+    return _ANSI_BYTES_RE.sub(b"", data)
+
+
+def _strip_ansi_with_map(data: bytes) -> tuple[bytes, list[int]]:
+    """Return ``(clean_bytes, orig_positions)`` mapping each clean byte to *data*.
+
+    Fast-paths buffers without ESC bytes by returning ``(data, [])``.
+    """
+    if b"\x1b" not in data:
+        return data, []
+    clean = bytearray()
+    orig_pos: list[int] = []
+    cursor = 0
+    for m in _ANSI_BYTES_RE.finditer(data):
+        start, end = m.span()
+        if start > cursor:
+            clean.extend(data[cursor:start])
+            orig_pos.extend(range(cursor, start))
+        cursor = end
+    if cursor < len(data):
+        clean.extend(data[cursor:])
+        orig_pos.extend(range(cursor, len(data)))
+    return bytes(clean), orig_pos
+
+
+def _normalize_patterns(pattern: object) -> list[tuple[str, re.Pattern[bytes]]]:
+    """Normalise a single pattern or list of patterns into ``[(label, regex)]``."""
+    if pattern is None or pattern == "":
+        return []
+    if isinstance(pattern, (list, tuple)):
+        specs: list[tuple[str, re.Pattern[bytes]]] = []
+        for item in pattern:
+            if item is None or item == "":
+                continue
+            label = item if isinstance(item, str) else str(item)
+            specs.append((label, _compile_pattern(item)))
+        return specs
+    label = pattern if isinstance(pattern, str) else str(pattern)
+    return [(label, _compile_pattern(pattern))]
+
+
 class SerialConnection(ProtocolConnection):
     """Serial-port connection via pyserial with a background RX pipeline."""
 
@@ -117,6 +167,7 @@ class SerialConnection(ProtocolConnection):
         # RX pipeline + hardware / capture handle synchronization
         self._rx_buffer = bytearray()
         self._rx_lock = threading.Lock()
+        self._rx_cond = threading.Condition(self._rx_lock)
         self._io_lock = threading.Lock()
         self._capture_lock = threading.Lock()
         self._op_lock = threading.RLock()
@@ -136,6 +187,16 @@ class SerialConnection(ProtocolConnection):
 
     def _interaction_cid(self) -> str:
         return f"serial://{self._config.host}" if (self._config and self._config.host) else ""
+
+    def _cond_is_bound(self) -> bool:
+        """True when ``_rx_cond`` shares the active ``_rx_lock`` (not monkeypatched)."""
+        return getattr(self._rx_cond, "_lock", None) is self._rx_lock
+
+    def _notify_rx(self) -> None:
+        """Wake any threads waiting on RX data, cancel, or disconnect."""
+        with self._rx_lock:
+            if self._cond_is_bound():
+                self._rx_cond.notify_all()
 
     def _open_serial_port(self, config: ConnectionConfig) -> serial.Serial:
         """Open the serial port, applying pre-open DTR/RTS when requested."""
@@ -233,9 +294,11 @@ class SerialConnection(ProtocolConnection):
 
     async def disconnect(self) -> None:
         self._op_cancel.set()
+        self._notify_rx()
         async with self._lock:
             self._stop_event.set()
             self._monitor_wake.set()
+            self._notify_rx()
             self.reconnecting = False
             for thread in (self._reader_thread, self._monitor_thread):
                 if thread is not None and thread.is_alive():
@@ -295,6 +358,8 @@ class SerialConnection(ProtocolConnection):
                     overflow = len(self._rx_buffer) - self._rx_max
                     if overflow > 0:
                         del self._rx_buffer[:overflow]  # drop oldest
+                    if self._cond_is_bound():
+                        self._rx_cond.notify_all()
                 with self._capture_lock:
                     if self._capture_fh is not None:
                         self._capture_fh.write(data)
@@ -318,6 +383,7 @@ class SerialConnection(ProtocolConnection):
                             f"reconnecting grace={self._reconnect_grace_s}s",
                         )
                     self.reconnecting = True
+                    self._notify_rx()
                     with self._io_lock:
                         if self._ser is not None:
                             try:
@@ -331,6 +397,7 @@ class SerialConnection(ProtocolConnection):
                 if not self.connection_lost:
                     logger.error("Serial: %s raised, device likely unplugged", port)
                     self.connection_lost = True
+                    self._notify_rx()
                     get_interaction_logger().log_event(
                         "serial",
                         self._interaction_cid(),
@@ -361,6 +428,7 @@ class SerialConnection(ProtocolConnection):
                 if not present:
                     logger.error("Serial: %s disconnected", port)
                     self.connection_lost = True
+                    self._notify_rx()
                     break
                 continue
 
@@ -373,6 +441,7 @@ class SerialConnection(ProtocolConnection):
                         self._reconnect_grace_s,
                     )
                     self.reconnecting = True
+                    self._notify_rx()
                     with self._io_lock:
                         if self._ser is not None:
                             try:
@@ -407,6 +476,7 @@ class SerialConnection(ProtocolConnection):
                 )
                 self.reconnecting = False
                 self.connection_lost = True
+                self._notify_rx()
                 get_interaction_logger().log_event(
                     "serial",
                     self._interaction_cid(),
@@ -428,46 +498,78 @@ class SerialConnection(ProtocolConnection):
         with self._op_lock:
             return fn(*args, **kwargs)
 
-    async def execute(self, command: str, timeout: float) -> ExecuteResult:
+    async def execute(
+        self,
+        command: str,
+        timeout: float,
+        prompt_pattern: str = "",
+        strip_ansi: bool = True,
+    ) -> ExecuteResult:
         """Send *command*, wait for the prompt, return the text in between."""
         async with self._lock:
             self._op_cancel.clear()
             task = asyncio.ensure_future(
                 asyncio.to_thread(
-                    self._run_with_op_lock, self._execute_sync, command, timeout
+                    self._run_with_op_lock,
+                    self._execute_sync,
+                    command,
+                    timeout,
+                    prompt_pattern,
+                    strip_ansi,
                 )
             )
             try:
                 return await asyncio.shield(task)
             except asyncio.CancelledError:
                 self._op_cancel.set()
+                self._notify_rx()
                 try:
                     await asyncio.wait_for(task, timeout=1.0)
                 except (asyncio.TimeoutError, Exception):
                     pass
                 raise
 
-    def _execute_sync(self, command: str, timeout: float) -> ExecuteResult:
+    def _execute_sync(
+        self,
+        command: str,
+        timeout: float,
+        prompt_pattern: str = "",
+        strip_ansi: bool = True,
+    ) -> ExecuteResult:
         self._assert_connected()
         started = time.monotonic()
-        prompt = self._config.prompt_pattern if self._config else r".*[#$>]\s*$"
-        prompt_re = re.compile(prompt.encode(ENCODING))
+        prompt = (
+            prompt_pattern
+            or (self._config.prompt_pattern if self._config else "")
+            or r".*[#$>]\s*$"
+        )
+        if prompt.startswith("re:"):
+            prompt_re = _compile_pattern(prompt)
+        else:
+            prompt_re = re.compile(prompt.encode(ENCODING), re.MULTILINE)
 
-        self.send_text(command + _line_ending(self._config))
+        # Drop stale pre-send output so an old prompt cannot trigger an immediate
+        # empty match (raw bytes were already mirrored to capture_file).
+        self._flush_rx()
+        payload = command + _line_ending(self._config)
+        self.send_text(payload)
+        self._skip_echo(payload)
+
         consumed, matched = self._expect_raw(
-            prompt_re, timeout, consume_lines=False
+            prompt_re, timeout, consume_lines=False, strip_ansi=strip_ansi
         )
 
+        if strip_ansi:
+            consumed = _strip_ansi_bytes(consumed)
         if matched:
-            consumed = consumed[: len(consumed) - len(matched)]
+            if consumed.endswith(matched):
+                consumed = consumed[: len(consumed) - len(matched)]
+            else:
+                idx = consumed.rfind(matched)
+                if idx != -1:
+                    consumed = consumed[:idx]
 
-        # Strip the echoed command when it appears as the first line.  A
-        # stray leading space is common: the prompt's trailing whitespace can
-        # arrive after the prompt match, so it lands in front of the next
-        # echo.  Comparing stripped (rather than exact) keeps the echo removal
-        # working in that race — observed ~7% of calls at 9600 baud.
-        # The offset stays in byte space: decoding first would shift it for
-        # multi-byte characters.
+        # Fallback echo removal when echo arrived slowly or with a leading prompt
         sent_cmd = _expand_escapes(command)
         end = _first_line_end(consumed)
         if end != -1:
@@ -511,13 +613,33 @@ class SerialConnection(ProtocolConnection):
         consume_lines: bool,
         *,
         _tail_limit: int = 0,
+        strip_ansi: bool = False,
     ) -> tuple[bytes, bytes | None]:
-        """Return ``(consumed_bytes, matched_bytes | None)``.
+        """Return ``(consumed_bytes, matched_bytes | None)`` for one pattern."""
+        consumed, matched, _idx = self._expect_any_raw(
+            [pattern],
+            timeout,
+            consume_lines=consume_lines,
+            _tail_limit=_tail_limit,
+            strip_ansi=strip_ansi,
+        )
+        return consumed, matched
 
-        Snapshot, match and consume all happen under the same ``_rx_lock``
-        hold.  When ``consume_lines=True``, completed lines removed from
-        ``_rx_buffer`` keep a small bounded overlap window locally so cross-line
-        patterns still match without rescanning large history buffers.
+    def _expect_any_raw(
+        self,
+        patterns: list[re.Pattern[bytes]],
+        timeout: float,
+        consume_lines: bool,
+        *,
+        _tail_limit: int = 0,
+        strip_ansi: bool = False,
+    ) -> tuple[bytes, bytes | None, int | None]:
+        """Return ``(consumed_bytes, matched_bytes | None, matched_index | None)``.
+
+        When multiple patterns are given, the earliest match in the stream wins
+        (ties broken by pattern list order).  Snapshot, match and consume all
+        happen under the same ``_rx_lock`` hold, and waiting uses ``_rx_cond``
+        for immediate wake-up on incoming bytes, cancellation, or disconnect.
         """
         deadline = time.monotonic() + timeout
         consumed = bytearray()
@@ -533,7 +655,10 @@ class SerialConnection(ProtocolConnection):
                 del consumed[: len(consumed) - _tail_limit]
                 self._last_consumed_truncated = True
 
-        while time.monotonic() < deadline:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             if (
                 self._stop_event.is_set()
                 or self._op_cancel.is_set()
@@ -542,17 +667,43 @@ class SerialConnection(ProtocolConnection):
             ):
                 break
 
-            progressed = False
+            need_sleep = False
             with self._rx_lock:
                 data = bytes(self._rx_buffer)
                 if data:
                     search_buf = bytes(overlap) + data if overlap else data
-                    hit = pattern.search(search_buf)
-                    if hit:
-                        consume_in_data = max(0, hit.end() - len(overlap))
+                    if strip_ansi and b"\x1b" in search_buf:
+                        match_view, orig_map = _strip_ansi_with_map(search_buf)
+                    else:
+                        match_view, orig_map = search_buf, []
+
+                    best_hit: re.Match[bytes] | None = None
+                    best_idx: int | None = None
+                    for idx, pat in enumerate(patterns):
+                        hit = pat.search(match_view)
+                        if hit is not None:
+                            if best_hit is None or hit.start() < best_hit.start():
+                                best_hit = hit
+                                best_idx = idx
+
+                    if best_hit is not None:
+                        if orig_map:
+                            orig_end = (
+                                orig_map[best_hit.end() - 1] + 1
+                                if best_hit.end() > 0
+                                else 0
+                            )
+                            # Consume any trailing ANSI reset right after the prompt
+                            tail_ansi = _ANSI_BYTES_RE.match(search_buf, orig_end)
+                            if tail_ansi is not None:
+                                orig_end = tail_ansi.end()
+                        else:
+                            orig_end = best_hit.end()
+
+                        consume_in_data = max(0, orig_end - len(overlap))
                         _append_consumed(data[:consume_in_data])
                         del self._rx_buffer[:consume_in_data]
-                        return bytes(consumed), hit.group(0)
+                        return bytes(consumed), best_hit.group(0), best_idx
 
                     if consume_lines:
                         newline = _last_line_end(data)
@@ -563,33 +714,89 @@ class SerialConnection(ProtocolConnection):
                             overlap.extend(chunk)
                             if len(overlap) > overlap_cap:
                                 del overlap[: len(overlap) - overlap_cap]
-                            progressed = True
+                            continue
 
-            if not progressed:
-                time.sleep(POLL_INTERVAL)
+                if (
+                    self._stop_event.is_set()
+                    or self._op_cancel.is_set()
+                    or self.connection_lost
+                    or self.reconnecting
+                ):
+                    break
+                wait_s = min(remaining, 0.25)
+                if self._cond_is_bound():
+                    self._rx_cond.wait(timeout=wait_s)
+                else:
+                    need_sleep = True
 
-        return bytes(consumed), None
+            if need_sleep:
+                time.sleep(min(POLL_INTERVAL, remaining))
 
-    def read_all(self, timeout: float = 5.0) -> bytes:
-        """Take and clear the whole buffer; wait up to *timeout* for data."""
+        return bytes(consumed), None, None
+
+    def read_all(
+        self,
+        timeout: float = 5.0,
+        idle_timeout: float = 0.05,
+        peek: bool = False,
+    ) -> bytes:
+        """Read buffered bytes; wait up to *timeout* for data.
+
+        When *idle_timeout* > 0, once the first byte arrives the reader waits
+        up to *idle_timeout* seconds of silence (capped by *timeout*) so a
+        burst of bytes from a single line is returned intact instead of split.
+        When *peek* is ``True``, the buffer is inspected without clearing it.
+        """
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        idle_s = max(0.0, float(idle_timeout))
+        idle_deadline: float | None = None
+        last_len = 0
+
+        while True:
             if self._op_cancel.is_set() or self._stop_event.is_set():
                 return b""
             if self.reconnecting:
                 port = self._config.host if self._config else "?"
                 raise RuntimeError(f"Serial: {port} reconnecting")
+
+            need_sleep = False
+            sleep_for = POLL_INTERVAL
             with self._rx_lock:
-                if self._rx_buffer:
-                    data = bytes(self._rx_buffer)
-                    self._rx_buffer.clear()
-                    return data
-            if self.connection_lost:
-                raise RuntimeError(
-                    f"Serial: {self._config.host if self._config else '?'} disconnected"
-                )
-            time.sleep(POLL_INTERVAL)
-        return b""
+                now = time.monotonic()
+                buf_len = len(self._rx_buffer)
+                if buf_len > 0:
+                    if idle_s <= 0 or buf_len >= self._rx_max or now >= deadline:
+                        data = bytes(self._rx_buffer)
+                        if not peek:
+                            self._rx_buffer.clear()
+                        return data
+                    if buf_len != last_len or idle_deadline is None:
+                        last_len = buf_len
+                        idle_deadline = min(deadline, now + idle_s)
+                    if now >= idle_deadline:
+                        data = bytes(self._rx_buffer)
+                        if not peek:
+                            self._rx_buffer.clear()
+                        return data
+                    wait_s = max(0.0, idle_deadline - now)
+                else:
+                    if self.connection_lost:
+                        raise RuntimeError(
+                            f"Serial: {self._config.host if self._config else '?'} disconnected"
+                        )
+                    remaining = deadline - now
+                    if remaining <= 0:
+                        return b""
+                    wait_s = min(remaining, 0.25)
+
+                if self._cond_is_bound():
+                    self._rx_cond.wait(timeout=wait_s)
+                else:
+                    need_sleep = True
+                    sleep_for = min(POLL_INTERVAL, wait_s)
+
+            if need_sleep:
+                time.sleep(sleep_for)
 
     def send_text(self, data: str, timeout: float | None = None) -> int:
         """Expand ``\\xNN`` escapes and write; returns bytes written."""
@@ -632,36 +839,53 @@ class SerialConnection(ProtocolConnection):
             "serial", self._interaction_cid(), "event", f"baud={baudrate}"
         )
 
+    def _collect_timeout_output(
+        self, consumed: bytes, truncated: bool
+    ) -> tuple[str, bool]:
+        """Combine consumed wait bytes + trailing partial line (bounded to 64 KB)."""
+        with self._rx_lock:
+            tail_partial = bytes(self._rx_buffer)
+        full_raw = consumed + tail_partial
+        if len(full_raw) > OUTPUT_MAX_BYTES:
+            full_raw = full_raw[-OUTPUT_MAX_BYTES:]
+            truncated = True
+        return _normalize_newlines(full_raw.decode(ENCODING, errors="replace")), truncated
+
     def expect_send(
         self,
-        pre_pattern: str,
+        pre_pattern: str | list[str],
         send_data: str,
-        post_pattern: str,
+        post_pattern: str | list[str],
         timeout: float,
         legacy_match: bool = False,
         append_line_ending: bool = False,
     ) -> dict:
         """The U-Boot primitive: wait → send → wait.
 
+        Both *pre_pattern* and *post_pattern* accept either a single string or
+        a list of strings (``expect_any`` multi-branch matching, where the
+        earliest match in the stream wins and reports ``*_matched_index`` /
+        ``*_matched_pattern``).
+
         Empty patterns are treated as "nothing to match" and report ``True``.
         ``timed_out`` is only set when a *requested* pattern was not seen —
-        a pre-pattern timeout skips the send entirely.
-
-        Unless *legacy_match* is set, the post phase only considers data
-        arriving **after** ``send_data`` is written: the leftover backlog is
-        dropped (counted in ``ignored_stale_bytes``) and the echoed command
-        lines are absorbed first (``ignored_echo_bytes``).  Text consumed
-        after echo absorption during the ``post_pattern`` wait (including on
-        timeout) is returned in ``output`` (tail-bounded to 64 KB with
-        ``output_truncated``).
+        a pre-pattern timeout skips the send and still returns the wait-phase
+        output in ``output`` (tail-bounded to 64 KB).
         """
         self._raise_if_disconnected()
+        pre_specs = _normalize_patterns(pre_pattern)
+        post_specs = _normalize_patterns(post_pattern)
         result = {
-            "pre_matched": not pre_pattern,
-            "post_matched": not post_pattern,
+            "pre_matched": not pre_specs,
+            "post_matched": not post_specs,
             "matched_text": "",
+            "matched_index": None,
             "pre_matched_text": "",
+            "pre_matched_index": None,
+            "pre_matched_pattern": "",
             "post_matched_text": "",
+            "post_matched_index": None,
+            "post_matched_pattern": "",
             "output": "",
             "output_truncated": False,
             "timed_out": False,
@@ -670,18 +894,31 @@ class SerialConnection(ProtocolConnection):
             "matched_after_send": False,
         }
 
-        if pre_pattern:
-            text = self.expect_one(pre_pattern, timeout)
-            if text is None:
-                if self._op_cancel.is_set():
-                    result["timed_out"] = True
-                    return result
-                self._raise_if_disconnected()
+        if pre_specs:
+            pre_consumed, pre_matched, pre_idx = self._expect_any_raw(
+                [pat for _, pat in pre_specs],
+                timeout,
+                consume_lines=True,
+                _tail_limit=OUTPUT_MAX_BYTES,
+            )
+            pre_truncated = self._last_consumed_truncated
+            if pre_matched is None:
+                if not self._op_cancel.is_set():
+                    self._raise_if_disconnected()
+                out_text, out_trunc = self._collect_timeout_output(
+                    pre_consumed, pre_truncated
+                )
+                result["output"] = out_text
+                result["output_truncated"] = out_trunc
                 result["timed_out"] = True
                 return result
+            pre_str = _normalize_newlines(pre_matched.decode(ENCODING, errors="replace"))
             result["pre_matched"] = True
-            result["pre_matched_text"] = text
-            result["matched_text"] = text
+            result["pre_matched_text"] = pre_str
+            result["pre_matched_index"] = pre_idx
+            result["pre_matched_pattern"] = pre_specs[pre_idx][0] if pre_idx is not None else ""
+            result["matched_text"] = pre_str
+            result["matched_index"] = pre_idx
 
         if self._op_cancel.is_set():
             return result
@@ -697,11 +934,11 @@ class SerialConnection(ProtocolConnection):
                 result["ignored_stale_bytes"] = self._flush_rx()
             self.send_text(effective_send)
 
-        if post_pattern:
+        if post_specs:
             if strict_post:
                 result["ignored_echo_bytes"] = self._skip_echo(effective_send)
-            consumed, matched = self._expect_raw(
-                _compile_pattern(post_pattern),
+            consumed, matched, post_idx = self._expect_any_raw(
+                [pat for _, pat in post_specs],
                 timeout,
                 consume_lines=True,
                 _tail_limit=OUTPUT_MAX_BYTES,
@@ -709,22 +946,18 @@ class SerialConnection(ProtocolConnection):
             truncated = self._last_consumed_truncated
             if matched is None:
                 self._raise_if_disconnected()
-                with self._rx_lock:
-                    tail_partial = bytes(self._rx_buffer)
-                full_raw = consumed + tail_partial
-                if len(full_raw) > OUTPUT_MAX_BYTES:
-                    full_raw = full_raw[-OUTPUT_MAX_BYTES:]
-                    truncated = True
-                result["output"] = _normalize_newlines(
-                    full_raw.decode(ENCODING, errors="replace")
-                )
-                result["output_truncated"] = truncated
+                out_text, out_trunc = self._collect_timeout_output(consumed, truncated)
+                result["output"] = out_text
+                result["output_truncated"] = out_trunc
                 result["timed_out"] = True
                 return result
             match_str = _normalize_newlines(matched.decode(ENCODING, errors="replace"))
             result["post_matched"] = True
             result["post_matched_text"] = match_str
+            result["post_matched_index"] = post_idx
+            result["post_matched_pattern"] = post_specs[post_idx][0] if post_idx is not None else ""
             result["matched_text"] = match_str
+            result["matched_index"] = post_idx
             result["output"] = _normalize_newlines(
                 consumed.decode(ENCODING, errors="replace")
             )
@@ -795,9 +1028,14 @@ class SerialConnection(ProtocolConnection):
                     return ignored
                 with self._rx_lock:
                     data = bytes(self._rx_buffer)
+                    if not data:
+                        rem = deadline - time.monotonic()
+                        if rem <= 0:
+                            return ignored
+                        if self._cond_is_bound():
+                            self._rx_cond.wait(timeout=min(rem, 0.05))
+                            continue
                 if not data:
-                    if time.monotonic() >= deadline:
-                        return ignored
                     time.sleep(POLL_INTERVAL)
                     continue
                 line_end = _first_line_end(data)

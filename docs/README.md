@@ -138,10 +138,10 @@ Windows MCP 会通过传统 SCP 将文件拉到临时目录，再通过目标连
 | `serial_connect` | 打开串口并返回 `connection_id`（支持预置 `dtr`/`rts`、`capture_file` 与 `reconnect_grace_s`） |
 | `serial_disconnect` | 关闭串口并结束后台线程 |
 | `serial_status` | 枚举检查串口存在性与本服务占用状态（绝不开关硬件串口） |
-| `serial_execute` | 提示符环境下执行命令（自动追加 `line_ending` 并剥离回显与结尾提示符） |
-| `serial_expect_send` | 等提示符 → 发命令 → 等响应；返回尾部 ≤64KB `output`（含超时）、分离的 `pre/post_matched_text` |
+| `serial_execute` | 提示符环境下执行命令（清残留、追加 `line_ending`、支持自定义 `prompt_pattern` 与 ANSI 剥离） |
+| `serial_expect_send` | 等提示符 → 发命令 → 等响应；支持多分支 `expect_any`、`pre/post` 超时均返回尾部 ≤64KB `output` |
 | `serial_send` | 向串口写入文本（支持 `\xNN` 转义与可选 `timeout_s`），不等待响应 |
-| `serial_read` | 取走并清空累计收到的数据（锁等待计入 `timeout_s`） |
+| `serial_read` | 读取累计数据（支持 `idle_timeout_s` 静默合并与 `peek=true` 非破坏性窥视） |
 | `serial_set_baud` | 就地改波特率，不必断开重连（`capture_file` 与交互日志时间线零断档） |
 
 连接后读线程持续采集（同时写入 `capture_file`），监控线程每秒探测端口、拔线立即报错。既可用 `serial_expect_send` 一步到位，也可用显式的 `serial_send` / `serial_read` 两阶段流程自行控制时机；`connection_id` 可用端口名（`COM3`）或省略（单会话时）。

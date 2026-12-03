@@ -559,6 +559,7 @@ def register(mcp: FastMCP) -> None:
         dtr: bool | None = None,
         rts: bool | None = None,
         reconnect_grace_s: float = 0.0,
+        prompt_pattern: str = "",
     ) -> str:
         """Open a serial port session (reader + drop monitor start here).
 
@@ -576,6 +577,9 @@ def register(mcp: FastMCP) -> None:
                 leaves driver default).
             reconnect_grace_s: Optional grace window (seconds) to attempt
                 transparent same-port reopen on USB-UART reboot re-enumeration.
+            prompt_pattern: Optional regex (or ``re:<expr>``) used by
+                ``serial_execute`` to detect the shell prompt (empty = default
+                ``.*[#$>]\\s*$``).
         """
         from mcp_tools.tools.remote_board.serial import SerialConnection
 
@@ -619,6 +623,7 @@ def register(mcp: FastMCP) -> None:
             baudrate=baud,
             capture_file=capture_file,
             line_ending=line_ending or "\n",
+            prompt_pattern=prompt_pattern or r".*[#$>]\s*$",
             extra={
                 "rx_max_bytes": cfg.serial_rx_max_mb * 1024 * 1024,
                 "dtr": dtr,
@@ -702,9 +707,9 @@ def register(mcp: FastMCP) -> None:
     @mcp.tool(name="serial_expect_send")
     async def serial_expect_send(
         connection_id: str = "",
-        pre_pattern: str = "",
+        pre_pattern: str | list[str] = "",
         send_data: str = "",
-        post_pattern: str = "",
+        post_pattern: str | list[str] = "",
         timeout_s: float = 10.0,
         legacy_match: bool = False,
         append_line_ending: bool = False,
@@ -755,11 +760,15 @@ def register(mcp: FastMCP) -> None:
         connection_id: str = "",
         command: str = "",
         timeout_s: float = 30.0,
+        prompt_pattern: str = "",
+        strip_ansi: bool = True,
     ) -> dict:
         """Run a command over an active serial shell session and wait for prompt.
 
-        Appends the connection's configured ``line_ending``, strips the echoed
-        command line and trailing prompt, and returns ``output`` + ``timed_out``.
+        Flushes stale pre-send RX bytes, appends the connection's configured
+        ``line_ending``, strips the echoed command line, ANSI escape codes (when
+        ``strip_ansi=True``), and trailing prompt, and returns ``output`` +
+        ``timed_out``.
         """
         if not command:
             raise ToolError("command must be non-empty")
@@ -768,7 +777,12 @@ def register(mcp: FastMCP) -> None:
         conn = _serial_conn(connection_id)
 
         try:
-            res = await conn.execute(command, timeout_s)
+            res = await conn.execute(
+                command,
+                timeout_s,
+                prompt_pattern=prompt_pattern,
+                strip_ansi=strip_ansi,
+            )
         except RuntimeError as exc:
             raise ToolError(str(exc)) from exc
         except Exception as exc:
@@ -784,8 +798,10 @@ def register(mcp: FastMCP) -> None:
     async def serial_read(
         connection_id: str = "",
         timeout_s: float = 5.0,
+        idle_timeout_s: float = 0.05,
+        peek: bool = False,
     ) -> str:
-        """Take everything the device has sent so far (buffer is cleared).
+        """Read buffered data from the serial port.
 
         ``timeout_s`` covers both waiting to acquire the port lock and waiting
         for new bytes (raises ``Serial port busy`` if another operation keeps
@@ -795,9 +811,16 @@ def register(mcp: FastMCP) -> None:
             connection_id: Connection ID (``serial://COM20``), just the port
                 (``COM20``), or empty when only one serial session is open.
             timeout_s: Overall timeout in seconds (default 5).
+            idle_timeout_s: Quiet window (seconds) after the first byte arrives
+                to coalesce a burst into one read (default 0.05; 0 = return
+                immediately on first chunk).
+            peek: When ``True``, inspect the RX buffer without clearing it so
+                subsequent ``serial_expect_send`` calls can still match prompts.
         """
         if timeout_s <= 0:
             raise ToolError("timeout_s must be positive")
+        if idle_timeout_s < 0:
+            raise ToolError("idle_timeout_s must be >= 0")
         conn = _serial_conn(connection_id)
 
         started = time.monotonic()
@@ -817,13 +840,18 @@ def register(mcp: FastMCP) -> None:
                     conn._op_cancel.clear()
                     task = asyncio.ensure_future(
                         asyncio.to_thread(
-                            conn._run_with_op_lock, conn.read_all, remaining
+                            conn._run_with_op_lock,
+                            conn.read_all,
+                            remaining,
+                            idle_timeout_s,
+                            peek,
                         )
                     )
                     try:
                         return await asyncio.shield(task)
                     except asyncio.CancelledError:
                         conn._op_cancel.set()
+                        conn._notify_rx()
                         try:
                             await asyncio.wait_for(task, timeout=1.0)
                         except (asyncio.TimeoutError, Exception):

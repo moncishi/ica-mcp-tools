@@ -85,14 +85,14 @@ serial_expect_send(
 # 换波特率（不必断开重连，capture 不断档）
 serial_set_baud(connection_id="COM3", baudrate=921600)
 
-# 裸读一段输出（取走即清）
-serial_read(connection_id="COM3", timeout_s=5)
+# 裸读一段输出（默认取走即清、50ms 静默合并；peek=True 可无损查看当前缓冲）
+serial_read(connection_id="COM3", timeout_s=5, idle_timeout_s=0.05, peek=False)
 
 # 关闭
 serial_disconnect(connection_id="COM3")
 ```
 
-`pre_pattern` 超时不会发送任何数据；`post_pattern` 超时会返回已发送状态；设备掉线立即报错而非等待超时。`pre_pattern`/`post_pattern` 以 `re:` 开头时按正则解释，否则按字面匹配。
+`pre_pattern` 超时不会发送任何数据，并在 `output` 中返回等待期收到的尾部输出；`post_pattern` 超时会返回已发送状态；设备掉线立即报错而非等待超时。`pre_pattern`/`post_pattern` 均支持单字符串或列表多分支（`expect_any`，流中最早命中的分支胜出并返回 `*_matched_index`），以 `re:` 开头时按正则解释，否则按字面匹配。
 
 `post_pattern` 默认**只在发送之后到达的数据中匹配**：发送前的残留缓冲被丢弃（`ignored_stale_bytes`）、命令回显行被吸收（`ignored_echo_bytes`），因此 `post_matched: true` 一定表示设备在命令之后产生了该标志，不会被上一步残留或回显（如 `=> run upgrade_all`）误命中；`matched_after_send: true` 是对应的判定字段。需要旧行为时传 `legacy_match=true`。
 

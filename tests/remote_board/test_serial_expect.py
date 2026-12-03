@@ -175,8 +175,13 @@ def test_expect_send_pre_timeout_skips_send(conn):
         "pre_matched": False,
         "post_matched": True,
         "matched_text": "",
+        "matched_index": None,
         "pre_matched_text": "",
+        "pre_matched_index": None,
+        "pre_matched_pattern": "",
         "post_matched_text": "",
+        "post_matched_index": None,
+        "post_matched_pattern": "",
         "output": "",
         "output_truncated": False,
         "timed_out": True,
@@ -499,3 +504,114 @@ def test_expect_raw_matches_multiline_regex_across_chunks(conn):
     t.join(timeout=1.0)
     assert matched == b"header\nsecond line"
     assert consumed == b"header\nsecond line"
+
+
+# ---------- New features: execute flush/prompt/ANSI, pre-timeout output, idle_timeout/peek, expect_any ----------
+
+
+def test_execute_flushes_stale_prompt_before_send(conn):
+    """Old prompt lingering in RX buffer must not short-circuit serial_execute."""
+    conn._rx_buffer.extend(b"stale kernel log\nroot@board:~# ")
+
+    def _on_write(payload: bytes):
+        conn._rx_buffer.extend(b"uname -a\nLinux board 6.6\nroot@board:~# ")
+        conn._notify_rx()
+        return len(payload)
+
+    conn._ser.write.side_effect = _on_write
+    res = conn._execute_sync("uname -a", timeout=1.0)
+    assert res.timed_out is False
+    assert res.output == "Linux board 6.6"
+
+
+def test_execute_custom_prompt_and_ansi_stripping(conn):
+    """Custom prompt_pattern and ANSI-colored prompts/output work cleanly."""
+    def _on_write(payload: bytes):
+        conn._rx_buffer.extend(
+            b"id\n\x1b[32muid=0(root)\x1b[0m\n\x1b[1;34mmyboard>\x1b[0m "
+        )
+        conn._notify_rx()
+        return len(payload)
+
+    conn._ser.write.side_effect = _on_write
+    res = conn._execute_sync("id", timeout=1.0, prompt_pattern=r"myboard>\s*$", strip_ansi=True)
+    assert res.timed_out is False
+    assert res.output == "uid=0(root)"
+
+    # With strip_ansi=False, ANSI codes in output are preserved when prompt matches raw text
+    def _on_write_raw(payload: bytes):
+        conn._rx_buffer.extend(b"id\n\x1b[32muid=0\x1b[0m\nmyboard> ")
+        conn._notify_rx()
+        return len(payload)
+
+    conn._ser.write.side_effect = _on_write_raw
+    res_raw = conn._execute_sync("id", timeout=1.0, prompt_pattern=r"myboard>\s*$", strip_ansi=False)
+    assert res_raw.timed_out is False
+    assert "\x1b[32muid=0\x1b[0m" in res_raw.output
+
+
+def test_expect_send_pre_timeout_returns_observed_output(conn):
+    """When pre_pattern times out, output contains whatever arrived during wait."""
+    conn._rx_buffer.extend(b"U-Boot 2024.01\nHit any key to stop autoboot: 0\nKernel panic!")
+    res = conn.expect_send(
+        pre_pattern="U-Boot>",
+        send_data="printenv\r\n",
+        post_pattern="U-Boot>",
+        timeout=0.05,
+    )
+    assert res["pre_matched"] is False
+    assert res["timed_out"] is True
+    assert "Kernel panic!" in res["output"]
+    conn._ser.write.assert_not_called()
+
+
+def test_read_all_idle_timeout_coalesces_burst_and_peek_preserves_buffer(conn):
+    """idle_timeout coalesces split chunks; peek=True leaves buffer intact for expect_send."""
+    def _feeder():
+        time.sleep(0.01)
+        with conn._rx_lock:
+            conn._rx_buffer.extend(b"U-Boot")
+            conn._rx_cond.notify_all()
+        time.sleep(0.015)
+        with conn._rx_lock:
+            conn._rx_buffer.extend(b"> ")
+            conn._rx_cond.notify_all()
+
+    th = threading.Thread(target=_feeder)
+    th.start()
+    peeked = conn.read_all(timeout=0.5, idle_timeout=0.05, peek=True)
+    th.join()
+
+    assert peeked == b"U-Boot> "
+    # Buffer must still contain the prompt so expect_send can match it
+    assert bytes(conn._rx_buffer) == b"U-Boot> "
+    res = conn.expect_send(pre_pattern="U-Boot>", send_data="", post_pattern="", timeout=0.2)
+    assert res["pre_matched"] is True
+    assert res["pre_matched_text"] == "U-Boot>"
+
+
+def test_expect_send_multi_pattern_expect_any_picks_earliest_branch(conn):
+    """List patterns match earliest occurrence in stream and report branch index."""
+    def _on_write(payload: bytes):
+        conn._rx_buffer.extend(
+            b"boot\nStarting kernel...\nKernel panic - not syncing\nlogin: "
+        )
+        conn._notify_rx()
+        return len(payload)
+
+    conn._ser.write.side_effect = _on_write
+    branches = ["U-Boot>", "login:", "re:root@.*#", "Kernel panic"]
+    res = conn.expect_send(
+        pre_pattern="",
+        send_data="boot\n",
+        post_pattern=branches,
+        timeout=0.5,
+    )
+    assert res["post_matched"] is True
+    assert res["timed_out"] is False
+    # "Kernel panic" appeared earlier in the stream than "login:"
+    assert res["post_matched_index"] == 3
+    assert res["matched_index"] == 3
+    assert res["post_matched_pattern"] == "Kernel panic"
+    assert res["post_matched_text"] == "Kernel panic"
+    assert "Starting kernel..." in res["output"]

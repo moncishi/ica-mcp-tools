@@ -342,6 +342,7 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 | `dtr` | bool \| null | `null` | 打开串口前预置 DTR 电平（先设后 `open()`），`null` 保持驱动默认 |
 | `rts` | bool \| null | `null` | 打开串口前预置 RTS 电平（先设后 `open()`），`null` 保持驱动默认 |
 | `reconnect_grace_s` | float | `0.0` | 板卡硬重启引发 USB-UART 短暂重枚举时的自动重连宽限期（秒）；`0` = 立即报断开 |
+| `prompt_pattern` | str | `""` | 可选：`serial_execute` 使用的提示符正则（或 `re:<expr>`）；空 = 默认 `.*[#$>]\s*$` |
 
 **返回**：`"Connected: serial://{port}"`。同一端口重复 connect 会自动先断开旧会话（Windows 端口独占）。重连未传 `capture_file` 时返回中附带警告（采集已停止）；仅换波特率请用 [`serial_set_baud`](#serial_set_baud)，不要断开重连。
 
@@ -357,13 +358,15 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 
 ### serial_execute
 
-在稳定提示符状态下发送命令并等待提示符返回：自动追加连接级 `line_ending`、剥离命令回显与结尾提示符。
+在稳定提示符状态下发送命令并等待提示符返回：发送前自动清空残留 RX 缓冲防旧提示符误命中，追加连接级 `line_ending`，并剥离命令回显、ANSI 颜色转义码（默认）与结尾提示符。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `connection_id` | str | 可省略 | 见[连接 ID](#连接-idconnection_id) |
 | `command` | str | 必填 | 要执行的命令（无需自带结尾换行） |
 | `timeout_s` | float | `30.0` | 超时（秒） |
+| `prompt_pattern` | str | `""` | 可选：本次覆盖连接级 `prompt_pattern`（正则或 `re:<expr>`） |
+| `strip_ansi` | bool | `true` | 是否在匹配提示符与返回 `output` 时剥离 ANSI 转义序列 |
 
 **返回**：`{"output": str, "timed_out": bool, "duration_ms": float}`
 
@@ -388,9 +391,9 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `connection_id` | str | 可省略 | 见[连接 ID](#连接-idconnection_id) |
-| `pre_pattern` | str | `""` | 发送前等待的文本（或 `re:<正则>`）；空 = 立即发送；等待超时则跳过发送 |
+| `pre_pattern` | str \| list[str] | `""` | 发送前等待的文本（或 `re:<正则>`，支持列表多分支 `expect_any`，最早命中胜出）；空 = 立即发送；超时跳过发送并返回等待期 `output` |
 | `send_data` | str | `""` | 要写入的数据；支持 `\xNN` 转义；空 = 只等待 |
-| `post_pattern` | str | `""` | 发送后等待的文本（或 `re:<正则>`）；空 = 不等待 |
+| `post_pattern` | str \| list[str] | `""` | 发送后等待的文本（或 `re:<正则>`，支持列表多分支 `expect_any`，如 `["U-Boot>", "login:", "re:root@.*#", "Kernel panic"]`）；空 = 不等待 |
 | `timeout_s` | float | `10.0` | 每个等待阶段各自的超时（秒） |
 | `legacy_match` | bool | `false` | `true` 恢复旧行为（可命中发送前残留与命令回显），一般不需要 |
 | `append_line_ending` | bool | `false` | `true` 且 `send_data` 非空、未以 CR/LF 结尾时自动追加连接级 `line_ending`；按键输入请保持 `false` |
@@ -399,9 +402,9 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 
 **严格 post 匹配**（默认）：`post_pattern` 只在**发送之后**到达的数据中匹配——发送前的残留缓冲被丢弃（计数见 `ignored_stale_bytes`），命令回显行（含带前导空格或 `=> cmd` 前缀的回显）被吸收（计数见 `ignored_echo_bytes`）。因此 `post_matched: true` 真正表示"设备在你的命令之后产生了该 pattern"。
 
-**返回**：`{"pre_matched", "post_matched", "matched_text", "pre_matched_text", "post_matched_text", "output", "output_truncated", "timed_out", "ignored_stale_bytes", "ignored_echo_bytes", "matched_after_send"}`
-- `output` 包含吸收回显后至匹配结束（含超时前已输出内容）的过程输出，最多保留尾部 64 KB（超限时 `output_truncated=true`）；
-- `pre_matched_text` / `post_matched_text` 分开记录两阶段匹配文本，post 超时时 `post_matched_text` 为空；
+**返回**：`{"pre_matched", "post_matched", "matched_text", "matched_index", "pre_matched_text", "pre_matched_index", "pre_matched_pattern", "post_matched_text", "post_matched_index", "post_matched_pattern", "output", "output_truncated", "timed_out", "ignored_stale_bytes", "ignored_echo_bytes", "matched_after_send"}`
+- `output` 包含等待期的过程输出（`pre_pattern` 超时或 `post_pattern` 匹配/超时均返回），最多保留尾部 64 KB（超限时 `output_truncated=true`）；
+- 多分支匹配时，`pre_matched_index` / `post_matched_index`（及 `matched_index`）返回命中分支在列表中的下标，`*_matched_pattern` 返回命中的原始模式字符串；
 - `matched_after_send` 为 `true` 才表示 post 匹配命中的是发送后的新数据。
 
 **示例**（等 U-Boot 提示符后按任意键进入；`send_data` 是单个空格，按键输入不带行尾）：
@@ -418,12 +421,14 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 
 ### serial_read
 
-读取设备迄今发出的全部数据并清空缓冲区（读取后台线程一直在采集，此调用返回自上次读取以来积压的内容）。
+读取设备迄今发出的全部数据；默认取走并清空缓冲区，也支持非破坏性窥视（`peek=true`）与静默合并窗口（`idle_timeout_s`）。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `connection_id` | str | 可省略 | 见[连接 ID](#连接-idconnection_id) |
 | `timeout_s` | float | `5.0` | 总超时上限（秒，包含等锁与等新数据；串口一直被占用时及时报 `busy`） |
+| `idle_timeout_s` | float | `0.05` | 收到首批字节后的静默合并窗口（秒），避免单行日志被拆成碎块；`0` = 立即返回 |
+| `peek` | bool | `false` | `true` 时仅查看缓冲区而不清空，方便先判断板卡当前状态再调用 `serial_expect_send` |
 
 **返回**：UTF-8 解码后的文本；无数据返回 `"(no data)"`。
 
