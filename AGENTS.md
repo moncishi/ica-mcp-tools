@@ -9,7 +9,7 @@ Agent 工作说明：关键信息、硬约束、用户偏好与操作手册；**
 # Install (editable + dev deps)
 pip install -e ".[dev]"
 
-# Run all tests (279 non-hardware + 22 hardware = 301 static test defs, asyncio_mode=auto; 前次 Linux 实测 275 passed + 2 skipped，新增 2 条用例待 Windows winvenv 复核)
+# Run all tests (282 non-hardware + 22 hardware = 304 static test defs, asyncio_mode=auto; Windows winvenv 实测 282 passed + 22 skipped)
 pytest
 
 # Run a single test file
@@ -43,7 +43,7 @@ python -m mcp_tools.relay_client --config X.json
 ## 使用约定
 
 - 单实例：一台电脑只运行一个服务（重复启动被端口检测拒绝，见 usage.md §1.3）。
-- 多 Test PC：每台 Test PC 配唯一 `relay_name`（作为 `dc-cloudflare-server` 的 `deviceId`，缺省 `default`），Remote PC 通过 `https://<worker>/d/<relay_name>/mcp` + OAuth 2.1 接入；桥接层自动将 OAuth `clientId` 映射为 `X-Client-ID` 透传给本地日志。见 MCP-TOOLS.md「服务端与客户端配置」。
+- 多 Test PC：每台 Test PC 配唯一 `relay_name`（作为 `dc-cloudflare-server` 的 `deviceId`，缺省 `default`；`load_config` 兼容 `worker_ws_url` / `device_token` / `device_id` 别名），MCP 服务显示名为 `Ica-mcp-<deviceId>`；Remote PC 通过 `https://<worker>/d/<relay_name>/mcp` + OAuth 2.1 接入，桥接层自动将 OAuth `clientId` 映射为 `X-Client-ID` 透传给本地日志。见 MCP-TOOLS.md「服务端与客户端配置」。
 - 连接状态全局共享（无客户端归属）：同一时刻只从一个入口操作串口/SSH 会话。
 
 ## 打包注意事项
@@ -60,7 +60,7 @@ python -m mcp_tools.relay_client --config X.json
 
 ## Testing
 
-测试怎么跑、分层与 mock/E2E 约定见 [docs/testing.md](docs/testing.md) — 权威：测试体系；当前静态口径 279 非硬件用例 + 22 hardware（前次 Linux 实测 275 passed + 2 skipped，2026-11-27 新增 2 条用例待 `winvenv` 复核；真机用例默认 skip）。
+测试怎么跑、分层与 mock/E2E 约定见 [docs/testing.md](docs/testing.md) — 权威：测试体系；当前静态口径 282 非硬件用例 + 22 hardware（Windows `winvenv` 实测 282 passed + 22 skipped；真机用例默认 skip）。
 
 ## 已知限制（当前状态，未修）
 
@@ -68,7 +68,7 @@ python -m mcp_tools.relay_client --config X.json
 
 - `remote_board/protocol.py` `save_connection`：直接调底层 `save_connection` 时旧连接仍走 `ensure_future` 断开（`ssh_connect` / `serial_connect` 工具层已改为同步 `await` 先断后写）。
 - `gui.py`：`mcp_call` 探测超时 `3.0s` 偏短，TFTP/隧道状态在高负载时偶发“取不到”。
-- `sc_board` `file_get`：全量默认上限仍为 64MB（超出单条 WS 消息 16MB 限制时应传 `offset` / `tail_bytes` / 较小 `max_bytes` 分片读取）。
+- `sc_board` `file_get`：全量默认上限仍为 64MB（超出桥接单条消息 20MB `MAX_ASSEMBLED_BYTES` 上限时应传 `offset` / `tail_bytes` / 较小 `max_bytes` 分片读取；单帧超 900KB 会自动分片传输）。
 
 ## Behavioral Guidelines
 

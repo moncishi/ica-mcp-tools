@@ -28,6 +28,6 @@ def test_create_app_default_config():
         try:
             os.chdir(tmp)
             app = create_app()
-            assert app.name == "ica-mcp-tools"
+            assert app.name == "Ica-mcp-default"
         finally:
             os.chdir(orig_cwd)

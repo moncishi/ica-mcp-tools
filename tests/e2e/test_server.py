@@ -95,7 +95,7 @@ async def test_create_app_has_ping_tool():
 
     app = create_app(AppConfig(port=3456))
 
-    assert app.name == "ica-mcp-tools"
+    assert app.name == "Ica-mcp-default"
 
 
 @pytest.mark.asyncio

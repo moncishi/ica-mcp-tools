@@ -145,14 +145,14 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 {
   "relay_enabled": true,
   "relay_worker_url": "wss://dc.monci.top/device/connect",
-  "relay_token": "<与 Worker DEVICE_TOKENS_JSON[relay_name] 或 DEVICE_TOKEN 一致>",
+  "relay_token": "<与 /admin 后台或 Worker DEVICE_TOKENS_JSON[relay_name] / DEVICE_TOKEN 一致>",
   "relay_name": "a003721",
   "relay_local_url": "http://127.0.0.1:3456/mcp",
   "relay_local_token": ""
 }
 ```
 
-- `relay_name`（GUI 显示为 **设备 ID `deviceId`**，兼容 JSON 别名 `device_id`）：作为 `?deviceId=<relay_name>` 上报给 Worker，同时决定客户端显示的 MCP 服务名 **`Ica-mcp-<deviceId>`**（如 `a003721` 显示为 `Ica-mcp-a003721`，留空为 `Ica-mcp-default`）。
+- `relay_name`（GUI 显示为 **设备 ID `deviceId`**，兼容 JSON 别名 `device_id`）：作为 `?deviceId=<relay_name>` 上报给 Worker，同时决定客户端显示的 MCP 服务名 **`Ica-mcp-<deviceId>`**（如 `a003721` 显示为 `Ica-mcp-a003721`，留空为 `Ica-mcp-default`）。`relay_worker_url` / `relay_token` 亦兼容 JSON 别名 `worker_ws_url` / `device_token`。
 - `relay_local_token`：本地服务 `token` 非空时填同一个值，空则留空（在 GUI 中保存配置时会自动与本地 `port`/`token` 联动同步）。
 - `relay_enabled: true` 时 `python -m mcp_tools.server`（或 GUI 一键启动）会自动在后台连接；也可独立运行 `python -m mcp_tools.relay_client`。日志出现 `Bridge connected: wss://…/device/connect?deviceId=…` 即接入成功。
 
@@ -200,7 +200,7 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 | 现象 | 原因 | 处理 |
 |------|------|------|
 | `401 Unauthorized`（公网 `/mcp` 或 `/d/<id>/mcp`） | 未完成 OAuth 授权或 Access Token 已过期/被吊销 | 在客户端重新触发 OAuth 登录授权 |
-| Bridge 日志报 `401` 连不上 `/device/connect` | `relay_token` 与 Worker 的 `DEVICE_TOKENS_JSON[relay_name]` / `DEVICE_TOKEN` 不一致 | 核对 Cloudflare Worker Secrets 与本机 `relay_token` |
+| Bridge 日志报 `401` 连不上 `/device/connect` | `relay_token` 与 `/admin` 后台或 Worker `DEVICE_TOKENS_JSON[relay_name]` / `DEVICE_TOKEN` 不一致 | 在 `<origin>/admin` 核对/重置设备 Token 并同步更新本机 `relay_token` |
 | 工具调用返回 `-32001`（Bridge offline） | 对应 `deviceId` 的 Test PC 未连上 Worker，或 `relay_name` 拼写不一致 | 查 `https://dc.monci.top/health?deviceId=<relay_name>`，确认 `bridgeOnline: true` |
 | `{"error":"unauthorized"}`（局域网） | 未带或带错 `X-MCP-Token`，而 config 的 `token` 非空 | 客户端头与 config `token` 保持一致 |
 | 连上但工具不全 | 插件未加载（如 `sc_board` 那 5 个工具） | 检查 `plugin_scan_path` 与启动日志的 plugin registered 行 |
@@ -386,7 +386,7 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 
 ### serial_expect_send
 
-**"等待提示符 → 发送 → 等待响应"三步合一**，刷机脚本的基本操作单元。等待期间消费旧输出的同时收集 `post_pattern` 阶段过程日志（含超时场景，上限 64 KB 尾部保留）。
+**"等待提示符 → 发送 → 等待响应"三步合一**，刷机脚本的基本操作单元。支持单模式或列表多分支 `expect_any`（最早命中胜出），`pre_pattern` 超时或 `post_pattern` 匹配/超时阶段均收集过程日志（上限 64 KB 尾部保留）。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
@@ -518,11 +518,12 @@ start 前提：配置中 `tunnel_forwards` 非空（定义端口转发规则）�
 ```
 1. host_status          → 确认空闲串口与面向板卡的本机 serverip（绝不触发串口复位）
 2. tftp_control start   → 启动 TFTP，返回实际服务目录与可用 IP
-3. serial_connect       → 打开串口（可设 dtr/rts、capture_file、reconnect_grace_s）
-4. serial_expect_send   → 等 "Hit any key" → 发空格 → 等 U-Boot "=>"
+3. serial_connect       → 打开串口（可设 dtr/rts、capture_file、reconnect_grace_s、prompt_pattern）
+4. serial_expect_send   → 等 "Hit any key" → 发空格 → 支持列表多分支 expect_any（如 ["=>", "login:", "Kernel panic"]）
+4a. serial_read(peek=true) → 需要先探查当前状态时无损窥视 RX 缓冲（不清空，后续 expect_send 仍可匹配）
 4b. serial_set_baud     → 板端切波特率后就地改主机端速率（不断会话、capture 不断档）
 5. serial_expect_send   → 发送升级命令并检查返回 output 中的实际烧写结果
-6. serial_execute       → 进系统后直接执行测试命令（自动带 line_ending 并剥回显）
+6. serial_execute       → 进系统后直接执行测试命令（自动清残留、带 line_ending、剥回显与 ANSI 转义码）
 7. serial_disconnect    → 收尾
 8. tftp_control stop    → 关闭 TFTP
 ```

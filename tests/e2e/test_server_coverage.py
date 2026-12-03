@@ -24,4 +24,4 @@ def test_create_app_with_config():
     from mcp_tools.server import create_app
 
     app = create_app(AppConfig(port=3456))
-    assert app.name == "ica-mcp-tools"
+    assert app.name == "Ica-mcp-default"
