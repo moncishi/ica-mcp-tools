@@ -468,6 +468,104 @@ def about_info() -> list[tuple[str, str]]:
     ]
 
 
+def derive_connection_info(cfg: dict[str, Any] | None = None) -> dict[str, str]:
+    """Derive local and public OAuth MCP URLs from config (pure, no Tk)."""
+    data = cfg or {}
+    defaults = AppConfig()
+    raw_port = data.get("port", defaults.port)
+    try:
+        port = int(raw_port)
+    except (TypeError, ValueError):
+        port = defaults.port
+
+    local_token = str(data.get("token", "") or "").strip()
+    worker_url = str(data.get("relay_worker_url", "") or "").strip()
+    relay_name = str(data.get("relay_name", "") or "").strip()
+    device_id = relay_name or "default"
+
+    origin = ""
+    if worker_url:
+        parts = urlsplit(worker_url)
+        if parts.scheme and parts.netloc:
+            http_scheme = (
+                "https"
+                if parts.scheme in ("wss", "https")
+                else "http"
+                if parts.scheme in ("ws", "http")
+                else parts.scheme
+            )
+            origin = urlunsplit((http_scheme, parts.netloc, "", "", ""))
+
+    origin_display = origin or "https://<worker域名>"
+    if device_id == "default":
+        public_mcp_url = f"{origin_display}/mcp"
+    else:
+        public_mcp_url = f"{origin_display}/d/{device_id}/mcp"
+
+    return {
+        "origin": origin_display,
+        "has_worker_url": "1" if origin else "0",
+        "device_id": device_id,
+        "public_mcp_url": public_mcp_url,
+        "health_url": f"{origin_display}/health?deviceId={device_id}",
+        "admin_url": f"{origin_display}/admin",
+        "authorize_url": f"{origin_display}/authorize",
+        "token_url": f"{origin_display}/token",
+        "local_mcp_url": f"http://127.0.0.1:{port}/mcp",
+        "lan_mcp_url": f"http://<本机局域网IP>:{port}/mcp",
+        "local_token_hint": (
+            "需在请求头携带 X-MCP-Token（与「设置」中的 token 一致）"
+            if local_token
+            else "当前 token 为空，局域网直连无需鉴权"
+        ),
+    }
+
+
+def build_connection_guide(cfg: dict[str, Any] | None = None) -> str:
+    """Build the human-readable MCP & OAuth connection guide shown on Help tab."""
+    info = derive_connection_info(cfg)
+    origin = info["origin"]
+    device_id = info["device_id"]
+    lines = [
+        "【一、按当前设置自动推导的连接地址】",
+        f"  公网 MCP Server URL : {info['public_mcp_url']}",
+        f"  设备在线状态检查    : {info['health_url']}  (bridgeOnline=true 即在线)",
+        f"  设备与 Token 后台   : {info['admin_url']}  (管理密码 + 手机 2FA 登录)",
+        f"  局域网直连 URL      : {info['lan_mcp_url']}  (本机: {info['local_mcp_url']})",
+        "",
+        "【二、公网链接推导规则】",
+        "  1. 取「设置 → 中转 Worker 地址」(如 wss://dc.monci.top/device/connect)，",
+        "     将 wss:// 换成 https:// 并去掉路径，得到根域名 <origin>。",
+        "  2. 「本机身份名」(配置键 relay_name) 留空或填 default 时：",
+        f"     MCP URL = {origin}/mcp",
+        "  3. 「本机身份名」填写了具体设备名 (如 a003721，仅允许字母/数字/_/-) 时：",
+        f"     MCP URL = {origin}/d/<本机身份名>/mcp",
+        "  4. 健康检查固定为：<origin>/health?deviceId=<本机身份名>",
+        "  5. 设备管理后台固定为：<origin>/admin（可在网页中新增/重置/删除 relay_token）",
+        "",
+        "【三、OAuth 2.1 客户端接入配置（Gemini / Claude / Codex / MCP Inspector）】",
+        "  • Transport (传输方式) : Streamable HTTP",
+        f"  • MCP Server URL       : {info['public_mcp_url']}",
+        "  • 方式 A（支持自动发现的客户端：Gemini Spark / Claude / MCP Inspector / Gemini CLI）：",
+        "      直接填上面的 MCP Server URL 即可，Worker 已支持 RFC 9728 / RFC 8414 / DCR / CIMD。",
+        "      Gemini CLI (~/.gemini/settings.json) 示例：",
+        f'      "{device_id}": {{ "httpUrl": "{info["public_mcp_url"]}", "oauth": {{ "enabled": true }} }}',
+        "  • 方式 B（若平台要求手动填 OAuth 参数，如部分 Gemini Enterprise / Connected Apps）：",
+        f"      Authorization URL : {info['authorize_url']}",
+        f"      Token URL         : {info['token_url']}",
+        "      Scope             : mcp:tools offline_access",
+        "      Client ID / Secret: 填 Worker 的 STATIC_CLIENTS_JSON 预置凭据（默认 client_id=gemini-web）",
+        "      Redirect URI      : https://vertexaisearch.cloud.google.com/oauth-redirect",
+        "  • 浏览器授权步骤：连接后跳转至 /authorize，输入 Worker 管理密码（开启 TOTP 时加 6 位动态码）确认即可。",
+        "",
+        "【四、局域网直连配置】",
+        f"  • URL  : {info['lan_mcp_url']}（本机调试用 {info['local_mcp_url']}）",
+        f"  • 鉴权 : {info['local_token_hint']}",
+        "  • 完整工具参数说明见项目根目录 MCP-TOOLS.md 与 usage.md。",
+    ]
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------------- #
 #  GUI
 # ---------------------------------------------------------------------- #
@@ -523,6 +621,7 @@ class ControlPanel:
         self._build_console()
         self._build_settings()
         self._build_help(self.help_tab)
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
         self._load_form()
         self._status_thread = threading.Thread(
@@ -567,29 +666,118 @@ class ControlPanel:
                 break
 
     def _build_help(self, parent) -> None:
-        """Help tab: version, release date and where things live."""
+        """Help tab: software info + derived MCP / OAuth connection guide."""
         wrap = ttk.Frame(parent)
-        wrap.pack(fill="both", expand=True, padx=18, pady=16)
-        ttk.Label(wrap, text="ica-mcp-server 控制台", font=("", 12, "bold")).pack(
-            anchor="w"
-        )
-        ttk.Label(
-            wrap,
-            text="串口 / SSH 板卡调试 MCP 服务的本地控制台。",
-            foreground="#555",
-        ).pack(anchor="w", pady=(2, 12))
-        grid = ttk.Frame(wrap)
-        grid.pack(anchor="w")
-        for row, (key, value) in enumerate(about_info()):
+        wrap.pack(fill="both", expand=True, padx=14, pady=10)
+
+        info_box = ttk.LabelFrame(wrap, text="软件信息")
+        info_box.pack(fill="x", pady=(0, 8))
+        grid = ttk.Frame(info_box)
+        grid.pack(fill="x")
+        items = about_info()
+        # 前 4 项两列排布，长路径（运行模式/程序目录/配置文件）独占整行
+        compact = items[:4]
+        full_row = items[4:]
+        for idx, (key, value) in enumerate(compact):
+            r, c = divmod(idx, 2)
             ttk.Label(grid, text=f"{key}：", foreground="#555").grid(
-                row=row, column=0, sticky="e", padx=(0, 10), pady=3
+                row=r, column=c * 2, sticky="e", padx=(8 if c else 0, 4), pady=2
             )
             ttk.Label(grid, text=value).grid(
-                row=row, column=1, sticky="w", pady=3
+                row=r, column=c * 2 + 1, sticky="w", padx=(0, 12), pady=2
             )
-        ttk.Label(
-            wrap, text="工具接口说明见 MCP-TOOLS.md。", foreground="#555"
-        ).pack(anchor="w", pady=(12, 0))
+        base_r = (len(compact) + 1) // 2
+        for offset, (key, value) in enumerate(full_row):
+            ttk.Label(grid, text=f"{key}：", foreground="#555").grid(
+                row=base_r + offset, column=0, sticky="e", padx=(0, 4), pady=2
+            )
+            ttk.Label(grid, text=value).grid(
+                row=base_r + offset, column=1, columnspan=3, sticky="w", pady=2
+            )
+        grid.columnconfigure(1, weight=1)
+        grid.columnconfigure(3, weight=1)
+
+        guide_box = ttk.LabelFrame(wrap, text="MCP 客户端连接与 OAuth 接入指南")
+        guide_box.pack(fill="both", expand=True)
+
+        quick = ttk.Frame(guide_box)
+        quick.pack(fill="x", pady=(0, 6))
+        ttk.Label(quick, text="公网 MCP URL：", foreground="#475569").pack(side="left")
+        self.help_public_url_var = tk.StringVar(value="")
+        url_entry = ttk.Entry(
+            quick, textvariable=self.help_public_url_var, state="readonly"
+        )
+        url_entry.pack(side="left", fill="x", expand=True, padx=(4, 6))
+        ttk.Button(quick, text="复制 URL", command=self._copy_public_mcp_url).pack(
+            side="left", padx=(0, 6)
+        )
+        ttk.Button(quick, text="刷新推导", command=self._refresh_help).pack(side="left")
+
+        text_wrap = ttk.Frame(guide_box)
+        text_wrap.pack(fill="both", expand=True)
+        self.help_guide_text = tk.Text(
+            text_wrap,
+            wrap="word",
+            font=("Consolas", 9),
+            bg="#f8fafc",
+            fg="#1e293b",
+            relief="flat",
+            padx=8,
+            pady=6,
+            state="disabled",
+        )
+        sb = ttk.Scrollbar(text_wrap, orient="vertical", command=self.help_guide_text.yview)
+        self.help_guide_text.configure(yscrollcommand=sb.set)
+        self.help_guide_text.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+
+    def _current_form_cfg(self) -> dict[str, Any]:
+        """Read current form values for Help tab live URL derivation."""
+        if not self.entries:
+            return {}
+        return {
+            "port": self.entries.get("port").get() if "port" in self.entries else AppConfig().port,
+            "token": self.entries.get("token").get() if "token" in self.entries else "",
+            "relay_worker_url": (
+                self.entries.get("relay_worker_url").get()
+                if "relay_worker_url" in self.entries
+                else ""
+            ),
+            "relay_name": (
+                self.entries.get("relay_name").get() if "relay_name" in self.entries else ""
+            ),
+        }
+
+    def _refresh_help(self) -> None:
+        """Refresh derived MCP URLs and guide text on the Help tab."""
+        if not hasattr(self, "help_guide_text"):
+            return
+        cfg = self._current_form_cfg()
+        info = derive_connection_info(cfg)
+        self.help_public_url_var.set(info["public_mcp_url"])
+        guide = build_connection_guide(cfg)
+        self.help_guide_text.configure(state="normal")
+        self.help_guide_text.delete("1.0", "end")
+        self.help_guide_text.insert("1.0", guide)
+        self.help_guide_text.configure(state="disabled")
+
+    def _copy_public_mcp_url(self) -> None:
+        url = self.help_public_url_var.get().strip() if hasattr(self, "help_public_url_var") else ""
+        if not url:
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(url)
+            self.root.update()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_tab_changed(self, _event=None) -> None:
+        try:
+            if self.notebook.select() == str(self.help_tab):
+                self._refresh_help()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _build_console(self) -> None:
         self._build_status()
@@ -941,6 +1129,7 @@ class ControlPanel:
             ip_var.set(str(entry.get("ip", "")))
         self._refresh_poe_serial_choices()
         self._sync_runtime_snapshot()
+        self._refresh_help()
 
     def _collect(self) -> dict[str, Any]:
         simple = {k: v.get() for k, v in self.entries.items()}
@@ -963,6 +1152,7 @@ class ControlPanel:
             messagebox.showerror("配置无效", str(exc))
             return False
         self._sync_runtime_snapshot()
+        self._refresh_help()
         self._append_log("[GUI] 配置已保存: %s\n" % config_file())
         if hasattr(self, "settings_status_var"):
             suffix = "（服务运行中，重启服务后生效）" if self._alive() else "（已保存）"

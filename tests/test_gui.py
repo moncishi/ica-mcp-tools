@@ -345,3 +345,53 @@ def test_mcp_call_sets_internal_probe_client_id():
     headers = post.call_args.kwargs["headers"]
     assert headers["X-Client-ID"] == gui.PROBE_CLIENT_ID
     assert headers["X-MCP-Token"] == "tok"
+
+
+def test_derive_connection_info_named_device():
+    info = gui.derive_connection_info(
+        {
+            "port": 4567,
+            "token": "secret123",
+            "relay_worker_url": "wss://dc.monci.top/device/connect",
+            "relay_name": "a003721",
+        }
+    )
+    assert info["origin"] == "https://dc.monci.top"
+    assert info["has_worker_url"] == "1"
+    assert info["device_id"] == "a003721"
+    assert info["public_mcp_url"] == "https://dc.monci.top/d/a003721/mcp"
+    assert info["health_url"] == "https://dc.monci.top/health?deviceId=a003721"
+    assert info["admin_url"] == "https://dc.monci.top/admin"
+    assert info["authorize_url"] == "https://dc.monci.top/authorize"
+    assert info["token_url"] == "https://dc.monci.top/token"
+    assert info["local_mcp_url"] == "http://127.0.0.1:4567/mcp"
+    assert "X-MCP-Token" in info["local_token_hint"]
+
+
+def test_derive_connection_info_default_and_empty_worker():
+    default_info = gui.derive_connection_info(
+        {"relay_worker_url": "ws://localhost:8787/device/connect", "relay_name": ""}
+    )
+    assert default_info["origin"] == "http://localhost:8787"
+    assert default_info["public_mcp_url"] == "http://localhost:8787/mcp"
+    assert default_info["health_url"] == "http://localhost:8787/health?deviceId=default"
+
+    empty_info = gui.derive_connection_info({})
+    assert empty_info["has_worker_url"] == "0"
+    assert empty_info["public_mcp_url"] == "https://<worker域名>/mcp"
+
+
+def test_build_connection_guide_contains_derived_urls_and_oauth():
+    guide = gui.build_connection_guide(
+        {
+            "relay_worker_url": "wss://dc.monci.top/device/connect",
+            "relay_name": "a003721",
+        }
+    )
+    assert "https://dc.monci.top/d/a003721/mcp" in guide
+    assert "https://dc.monci.top/health?deviceId=a003721" in guide
+    assert "https://dc.monci.top/admin" in guide
+    assert "Streamable HTTP" in guide
+    assert "https://dc.monci.top/authorize" in guide
+    assert "https://dc.monci.top/token" in guide
+    assert "STATIC_CLIENTS_JSON" in guide

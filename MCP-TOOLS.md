@@ -156,11 +156,36 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 - `relay_local_token`：本地服务 `token` 非空时填同一个值，空则留空（在 GUI 中保存配置时会自动与本地 `port`/`token` 联动同步）。
 - `relay_enabled: true` 时 `python -m mcp_tools.server`（或 GUI 一键启动）会自动在后台连接；也可独立运行 `python -m mcp_tools.relay_client`。日志出现 `Bridge connected: wss://…/device/connect?deviceId=…` 即接入成功。
 
+**公网链接推导规则**（GUI「帮助」页也会按当前设置实时自动推导并支持一键复制）：
+
+1. 取 `relay_worker_url`（例如 `wss://dc.monci.top/device/connect`），将 `wss://` 换成 `https://` 并去掉路径，得到根域名 `<origin>`（如 `https://dc.monci.top`）。
+2. **`relay_name`（GUI 中的“本机身份名”）留空或为 `default`**：MCP URL 为 `<origin>/mcp`。
+3. **`relay_name` 填写了具体名称（如 `a003721`）**：MCP URL 为 `<origin>/d/<relay_name>/mcp`（即 `https://dc.monci.top/d/a003721/mcp`）。
+4. **健康检查 URL**：`<origin>/health?deviceId=<relay_name>`（返回 `"bridgeOnline": true` 即该 Test PC 已在线）。
+5. **设备与 Token 管理后台**：`<origin>/admin`（使用 Worker 管理密码 + 手机 2FA 动态码登录，可直接在网页中新增/重置/删除设备 `relay_token`、查看在线设备或吊销 OAuth 授权，无需手动编辑 Cloudflare Secrets）。
+
 **Remote PC 侧**客户端（支持 MCP Streamable HTTP + OAuth 2.1，如 Gemini / Claude Code / Codex / MCP Inspector）：
 
-- 目标 URL：`https://dc.monci.top/d/<relay_name>/mcp`（若 `relay_name` 为空则用 `https://dc.monci.top/mcp`）。
-- 首次连接触发 OAuth 2.1 授权页，输入 Worker 配置的管理密码与 TOTP 动态码即可；桥接层会自动把 OAuth `clientId` 写入本地 `X-Client-ID` 供日志审计。
-- 健康检查：`curl "https://dc.monci.top/health?deviceId=a003721"`，返回 `"bridgeOnline": true` 表示该 Test PC 在线。
+- **Transport（传输方式）**：`Streamable HTTP`
+- **MCP Server URL**：填按上述规则推导出的公网地址（如 `https://dc.monci.top/d/a003721/mcp`）。
+- **自动发现客户端**（Gemini Spark / Claude / MCP Inspector / Gemini CLI）：只需填 MCP Server URL，Worker 已支持 RFC 9728（含按 `/d/<relay_name>/mcp` 路径返回受保护资源元数据）、RFC 8414、DCR 与 CIMD 自动发现。
+  - Gemini CLI（`~/.gemini/settings.json`）示例：
+    ```json
+    {
+      "mcpServers": {
+        "ica-a003721": {
+          "httpUrl": "https://dc.monci.top/d/a003721/mcp",
+          "oauth": { "enabled": true }
+        }
+      }
+    }
+    ```
+- **需要手动填写 OAuth 参数的平台**（如部分 Gemini Enterprise / Connected Apps）：
+  - `Authorization URL`：`<origin>/authorize`（如 `https://dc.monci.top/authorize`）
+  - `Token URL`：`<origin>/token`（如 `https://dc.monci.top/token`）
+  - `Scope`：`mcp:tools offline_access`
+  - `Client ID` / `Client Secret`：填写 Worker `STATIC_CLIENTS_JSON` 预置的静态客户端凭据（默认 `client_id` 为 `gemini-web`，回调地址 `https://vertexaisearch.cloud.google.com/oauth-redirect`）
+- **浏览器授权登录**：首次连接触发 OAuth 2.1 授权页，输入 Worker 配置的管理密码（若 `AUTH_OTP_MODE` 启用 TOTP 则一并输入 6 位动态码）即可；桥接层会自动把 OAuth `clientId` 写入本地 `X-Client-ID` 供日志审计。
 
 ### 鉴权速查
 
@@ -168,7 +193,7 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 |------|------|----------|----------|
 | 局域网直连 | `http://<host>:3456/mcp` | `X-MCP-Token`（`token` 非空时） | 本机 config 的 `token` |
 | 公网访问（Remote PC → Worker） | `https://dc.monci.top/d/<relay_name>/mcp` | OAuth 2.1（PKCE `S256` + 管理密码 + TOTP） | Worker secrets `ADMIN_PASSWORD_HASH` / `TOTP_SECRET` |
-| 设备桥接（Test PC → Worker） | `wss://dc.monci.top/device/connect?deviceId=<relay_name>` | `Authorization: Bearer <relay_token>` | Worker secret `DEVICE_TOKENS_JSON` 或 `DEVICE_TOKEN` |
+| 设备桥接（Test PC → Worker） | `wss://dc.monci.top/device/connect?deviceId=<relay_name>` | `Authorization: Bearer <relay_token>` | `/admin` 后台颁发的设备 Token，或 Worker secret `DEVICE_TOKENS_JSON` / `DEVICE_TOKEN` |
 
 ### 连接错误定位
 
