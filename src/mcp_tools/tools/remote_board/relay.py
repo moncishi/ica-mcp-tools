@@ -22,6 +22,7 @@ def pull_from_source(
     source_path: str,
     local_path: str,
     timeout: float,
+    key_filename: str = "",
 ) -> tuple[int, str, str]:
     """SCP ``source_path`` off an SSH host into ``local_path`` (blocking).
 
@@ -32,15 +33,18 @@ def pull_from_source(
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     try:
-        client.connect(
-            hostname=host,
-            port=port,
-            username=username,
-            password=password or None,
-            timeout=timeout,
-            look_for_keys=not bool(password),
-            allow_agent=not bool(password),
-        )
+        connect_kwargs: dict[str, Any] = {
+            "hostname": host,
+            "port": port,
+            "username": username,
+            "password": password or None,
+            "timeout": timeout,
+            "look_for_keys": not bool(password),
+            "allow_agent": not bool(password),
+        }
+        if key_filename:
+            connect_kwargs["key_filename"] = key_filename
+        client.connect(**connect_kwargs)
         transport = client.get_transport()
         if transport is None:
             raise RuntimeError("SSH transport is not available")
@@ -62,6 +66,7 @@ async def relay_upload(
     source_path: str,
     target_path: str,
     timeout: float,
+    source_key_path: str = "",
 ) -> dict[str, Any]:
     """Pull a source file over traditional SCP, then upload it to target."""
     if not source_host:
@@ -81,16 +86,18 @@ async def relay_upload(
         local_path = os.path.join(temp_dir, "payload")
 
         pull_started = time.monotonic()
-        size, md5, sha256 = await asyncio.to_thread(
-            pull_from_source,
-            host=source_host,
-            port=source_port,
-            username=source_username,
-            password=source_password,
-            source_path=source_path,
-            local_path=local_path,
-            timeout=timeout,
-        )
+        pull_kwargs: dict[str, Any] = {
+            "host": source_host,
+            "port": source_port,
+            "username": source_username,
+            "password": source_password,
+            "source_path": source_path,
+            "local_path": local_path,
+            "timeout": timeout,
+        }
+        if source_key_path:
+            pull_kwargs["key_filename"] = source_key_path
+        size, md5, sha256 = await asyncio.to_thread(pull_from_source, **pull_kwargs)
         pull_duration_ms = (time.monotonic() - pull_started) * 1000
 
         target_result = await target_connection.upload(local_path, target_path)

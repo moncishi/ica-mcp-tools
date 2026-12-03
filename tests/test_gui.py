@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import queue
 import sys
+import threading
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -34,6 +37,46 @@ def test_build_config_parses_ints_and_forwards(tmp_path):
     assert data["reconnect_interval_s"] == 30
     assert data["server_host"] == "10.0.0.9"
     assert data["tunnel_forwards"][0]["local_port"] == 10022
+
+
+def test_build_config_parses_bool_field():
+    """relay_enabled 下拉值 → 布尔（GUI 表单新增的公网中转开关）。"""
+    assert gui.build_config({"relay_enabled": "启用"}, "[]")["relay_enabled"] is True
+    assert gui.build_config({"relay_enabled": "禁用"}, "[]")["relay_enabled"] is False
+    assert gui.build_config({"relay_enabled": ""}, "[]")["relay_enabled"] is False
+
+
+def test_build_config_preserves_tftp_backend_choice():
+    """tftp_backend 下拉值（builtin / tftpd32）原样保留。"""
+    assert gui.build_config({"tftp_backend": "builtin"}, "[]")["tftp_backend"] == "builtin"
+    assert gui.build_config({"tftp_backend": "tftpd32"}, "[]")["tftp_backend"] == "tftpd32"
+
+
+def test_build_poe_ports_and_bool_field():
+    """poe_enabled 与 1-4 口映射表能正确序列化并校验，未传时保留 base 原值。"""
+    assert gui.build_config({"poe_enabled": "启用"}, "[]")["poe_enabled"] is True
+    rows = {
+        1: (" COM3 ", "192.168.1.10"),
+        2: ("", ""),
+        3: ("COM5", ""),
+        4: ("", "192.168.1.13"),
+    }
+    data = gui.build_config(
+        {"poe_enabled": "启用", "poe_host": "192.168.1.100"},
+        "[]",
+        poe_ports_rows=rows,
+    )
+    assert data["poe_ports"] == [
+        {"port": 1, "serial": "COM3", "ip": "192.168.1.10"},
+        {"port": 3, "serial": "COM5", "ip": ""},
+        {"port": 4, "serial": "", "ip": "192.168.1.13"},
+    ]
+    preserved = gui.build_config(
+        {"port": "3456"},
+        "[]",
+        base={"poe_ports": [{"port": 2, "serial": "COM9", "ip": "192.168.1.20"}]},
+    )
+    assert preserved["poe_ports"] == [{"port": 2, "serial": "COM9", "ip": "192.168.1.20"}]
 
 
 def test_build_config_preserves_unknown_keys():
@@ -112,3 +155,193 @@ def test_about_info_shows_version_and_date():
     assert info["Python"]
     assert info["程序目录"]
     assert info["配置文件"].endswith("mcp-server.config.json")
+
+
+class _FakeStdout:
+    """Iterable stdout stand-in that records close()."""
+
+    def __init__(self, lines):
+        self._lines = list(lines)
+        self.closed = False
+
+    def __iter__(self):
+        return iter(self._lines)
+
+    def close(self):
+        self.closed = True
+
+
+class _FakePopen:
+    def __init__(self, lines, returncode=0):
+        self.stdout = _FakeStdout(lines)
+        self.returncode = returncode
+
+
+def _make_panel() -> gui.ControlPanel:
+    panel = object.__new__(gui.ControlPanel)
+    panel.log_queue = queue.Queue()
+    panel.status_queue = queue.Queue()
+    panel.status_stop = threading.Event()
+    panel.proc = None
+    panel.start_btn = MagicMock()
+    panel.stop_btn = MagicMock()
+    return panel
+
+
+def test_old_pump_does_not_touch_new_process():
+    """旧 pump 线程只读/关它创建时的 proc，不碰后来替换的新 proc 的 stdout。"""
+    panel = _make_panel()
+    old_proc = _FakePopen(["old line 1\n", "old line 2\n"])
+    new_proc = _FakePopen(["new line\n"])
+
+    with (
+        patch.object(panel, "_alive", return_value=False),
+        patch.object(panel, "_current_port", return_value=None),
+        patch.object(panel, "_save", return_value=True),
+        patch.object(panel, "_append_log"),
+        patch("mcp_tools.gui.subprocess.Popen", return_value=old_proc),
+        patch("mcp_tools.gui.threading.Thread") as thread_cls,
+    ):
+        panel._start()
+        pump = thread_cls.call_args.kwargs["target"]
+
+    # 模拟 stop→start：self.proc 被换成新进程，旧 pump 仍应只碰旧对象
+    panel.proc = new_proc
+    pump()
+
+    assert old_proc.stdout.closed
+    assert not new_proc.stdout.closed
+    lines = []
+    while not panel.log_queue.empty():
+        lines.append(panel.log_queue.get_nowait())
+    assert lines == ["old line 1\n", "old line 2\n", "[GUI] 服务进程退出 (code=0)\n"]
+
+
+def test_build_config_syncs_relay_local_port_and_token():
+    """Saving config aligns loopback relay_local_url port and relay_local_token."""
+    data = gui.build_config(
+        {"port": "4567", "token": "my-secret"},
+        "[]",
+        base={
+            "relay_local_url": "http://127.0.0.1:3456/mcp",
+            "relay_local_token": "old-tok",
+        },
+    )
+    assert data["relay_local_url"] == "http://127.0.0.1:4567/mcp"
+    assert data["relay_local_token"] == "my-secret"
+
+    # Non-loopback host stays intact
+    remote = gui.build_config(
+        {"port": "4567", "token": "tok2"},
+        "[]",
+        base={"relay_local_url": "http://192.168.1.50:9000/mcp"},
+    )
+    assert remote["relay_local_url"] == "http://192.168.1.50:9000/mcp"
+    assert remote["relay_local_token"] == "tok2"
+
+
+def test_discover_streams_and_read_incremental(tmp_path):
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    audit = logs_dir / "20261126_150000_42_audit.log"
+    com3 = logs_dir / "20261126_150000_42_serial_COM3.log"
+    # Write bytes: the real writer (interaction_log._write_line) opens in "ab"
+    # mode and never translates newlines.  Path.write_text would turn "\n" into
+    # "\r\n" on Windows, testing a format the product never produces.
+    audit.write_bytes(b"2026-11-26 15:00:00.000 [AUDIT] client=devin-9 tool=host_status\n")
+    com3.write_bytes(b"line1\n")
+
+    streams = gui.discover_interaction_streams(tmp_path)
+    assert [name for name, _ in streams] == ["Agent 审计", "serial_COM3"]
+    assert gui.read_last_client_id(tmp_path) == "devin-9"
+
+    chunk1, off1 = gui.read_log_incremental(com3, 0)
+    assert chunk1 == "line1\n"
+    com3.write_bytes(b"line1\nline2\n")
+    chunk2, off2 = gui.read_log_incremental(com3, off1)
+    assert chunk2 == "line2\n"
+    assert off2 > off1
+
+    # Shrink/rotate resets offset cleanly
+    com3.write_bytes(b"new\n")
+    chunk3, off3 = gui.read_log_incremental(com3, off2)
+    assert chunk3 == "new\n"
+    assert off3 == 4
+
+
+def test_status_loop_uses_snapshot_without_reading_stringvars(tmp_path):
+    """_status_loop must never call entries[...].get() from background thread."""
+    panel = _make_panel()
+    panel._runtime_lock = threading.Lock()
+    panel._runtime_snapshot = {"port": 1, "token": "t", "work_dir": str(tmp_path)}
+
+    bad_var = MagicMock()
+    bad_var.get.side_effect = AssertionError("background thread must not read StringVar")
+    panel.entries = {"port": bad_var, "token": bad_var, "work_dir": bad_var}
+
+    def _stop_soon(_delay):
+        if panel.status_stop.is_set():
+            return True
+        panel.status_stop.set()
+        return False
+
+    with (
+        patch.object(panel.status_stop, "wait", side_effect=_stop_soon),
+        patch("mcp_tools.gui.probe_port", return_value=False),
+        patch("mcp_tools.gui.list_serial_ports", return_value=["COM3"]),
+    ):
+        panel._status_loop()
+
+    bad_var.get.assert_not_called()
+    item = panel.status_queue.get_nowait()
+    assert item["status"]["serial"] == "COM3"
+
+
+def test_stop_sends_graceful_stop_before_kill():
+    import subprocess
+
+    panel = _make_panel()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    proc.wait.side_effect = [subprocess.TimeoutExpired("cmd", 5), None]
+    panel.proc = proc
+
+    with (
+        patch("mcp_tools.gui.send_graceful_stop") as graceful,
+        patch.object(panel, "_append_log"),
+    ):
+        panel._stop()
+
+    graceful.assert_called_once_with(proc)
+    proc.kill.assert_called_once()
+
+
+def test_settings_groups_cover_all_form_fields_without_overlap():
+    grouped = [key for _, keys in gui.SETTINGS_GROUPS for key in keys]
+    form_keys = [key for key, _ in gui.FORM_FIELDS]
+    assert len(grouped) == len(set(grouped))
+    assert set(grouped) == set(form_keys)
+
+
+def test_status_foreground_semantics():
+    assert gui.status_foreground("service", "运行中") == "#15803d"
+    assert gui.status_foreground("port", "3456 监听中") == "#15803d"
+    assert gui.status_foreground("poe", "已启用 (2口)") == "#15803d"
+    assert gui.status_foreground("port", "端口被占用?") == "#b91c1c"
+    assert gui.status_foreground("tunnel", "取不到") == "#b91c1c"
+    assert gui.status_foreground("serial", "COM3, COM4") == "#0f766e"
+    assert gui.status_foreground("service", "已停止") == "#64748b"
+
+
+def test_mcp_call_sets_internal_probe_client_id():
+    resp = MagicMock()
+    resp.headers = {"content-type": "application/json"}
+    resp.json.return_value = {"result": {"structuredContent": {"running": False}}}
+
+    with patch.object(gui.httpx, "post", return_value=resp) as post:
+        out = gui.mcp_call(3456, "tok", "tftp_control", {"action": "status"})
+
+    assert out == {"running": False}
+    headers = post.call_args.kwargs["headers"]
+    assert headers["X-Client-ID"] == gui.PROBE_CLIENT_ID
+    assert headers["X-MCP-Token"] == "tok"

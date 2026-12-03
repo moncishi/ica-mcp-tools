@@ -73,7 +73,13 @@ def _reset_fake_tftp():
 @pytest.mark.asyncio
 async def test_plugin_registers_tools(mcp):
     names = sorted(t.name for t in await mcp.list_tools())
-    assert names == ["file_get", "file_pull", "tftp_control", "tunnel_control"]
+    assert names == [
+        "file_get",
+        "file_pull",
+        "poe_control",
+        "tftp_control",
+        "tunnel_control",
+    ]
 
 
 # ---------- tunnel_control ----------
@@ -243,6 +249,136 @@ async def test_tftp_start_rejects_directory_escape(mcp, cfg, monkeypatch):
         )
     assert "escapes work_dir" in str(exc.value)
     assert _FakeWrapper.started_dir == ""
+
+
+@pytest.mark.asyncio
+async def test_tftp_status_reports_actual_directory_and_restarts_on_mismatch(
+    mcp, cfg, monkeypatch
+):
+    import sc_board
+
+    sc_board._tftp_wrapper = None
+    sc_board._tftp_dir = ""
+
+    class _TrackingWrapper(_FakeWrapper):
+        stop_calls = 0
+
+        def stop(self) -> None:
+            type(self).stop_calls += 1
+            super().stop()
+
+    monkeypatch.setattr("sc_board.TFTPD32Wrapper", _TrackingWrapper)
+    monkeypatch.setattr(
+        "sc_board.list_active_ipv4_interfaces",
+        lambda: [{"name": "eth0", "ip": "192.168.10.2"}],
+    )
+
+    sub1 = str((Path(cfg.work_dir) / "images").resolve())
+    sub2 = str((Path(cfg.work_dir) / "alt").resolve())
+
+    r1 = await mcp.call_tool("tftp_control", {"action": "start", "directory": "images"})
+    assert r1.structured_content["tftp_dir"] == sub1
+    assert r1.structured_content["local_ips"] == ["192.168.10.2"]
+
+    st = await mcp.call_tool("tftp_control", {"action": "status"})
+    assert st.structured_content["running"] is True
+    assert st.structured_content["tftp_dir"] == sub1
+
+    r2 = await mcp.call_tool("tftp_control", {"action": "start", "directory": "alt"})
+    assert r2.structured_content["tftp_dir"] == sub2
+    assert _TrackingWrapper.stop_calls >= 1
+
+    sc_board.shutdown()
+    assert _TrackingWrapper.running is False
+
+
+def test_tftp_wrapper_writes_bom_free_ini_with_chinese_path(tmp_path):
+    from sc_board.tftp_wrapper import TFTPD32Wrapper
+
+    tftp_dir = tmp_path / "tftp"
+    tftp_dir.mkdir()
+    with pytest.raises(FileNotFoundError):
+        TFTPD32Wrapper(tftp_dir)
+
+    (tftp_dir / "tftpd32.exe").write_bytes(b"MZ")
+    (tftp_dir / "Tftpd32.ini").write_text("[TFTPD32]\nbasedirectory=C:\\old\n", encoding="utf-8")
+
+    wrapper = TFTPD32Wrapper(tftp_dir)
+    chinese_dir = tmp_path / "固件目录"
+    assert wrapper.set_directory(str(chinese_dir)) is True
+    raw = (tftp_dir / "Tftpd32.ini").read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf")
+    assert "固件目录" in raw.decode("gbk", errors="replace")
+
+
+@pytest.mark.asyncio
+async def test_file_pull_requires_server_user_and_uses_server_port(
+    mcp, cfg, monkeypatch
+):
+    from fastmcp.exceptions import ToolError
+
+    seen: dict = {}
+
+    def _fake_pull(**kwargs):
+        seen.update(kwargs)
+        Path(kwargs["local_path"]).write_bytes(b"IMG")
+        return 3, "m", "s"
+
+    monkeypatch.setattr(
+        "mcp_tools.tools.remote_board.relay.pull_from_source", _fake_pull
+    )
+    cfg.server_port = 2222
+    cfg.server_key_path = "/tmp/fake_key"
+    await mcp.call_tool("file_pull", {"source_path": "/b/img.bin"})
+    assert seen["port"] == 2222
+    assert seen["key_filename"] == "/tmp/fake_key"
+
+    cfg.server_user = ""
+    with pytest.raises(ToolError, match="server_user"):
+        await mcp.call_tool("file_pull", {"source_path": "/b/img.bin", "password": "pw"})
+
+
+@pytest.mark.asyncio
+async def test_file_get_offset_tail_and_reset(mcp, cfg):
+    from fastmcp.exceptions import ToolError
+
+    target = Path(cfg.work_dir) / "logs" / "stream.log"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"0123456789")
+
+    p1 = (
+        await mcp.call_tool(
+            "file_get", {"filename": "logs/stream.log", "offset": 2, "max_bytes": 4}
+        )
+    ).structured_content
+    assert base64.b64decode(p1["content_b64"]) == b"2345"
+    assert p1["next_offset"] == 6
+    assert p1["truncated"] is True
+    assert p1["reset"] is False
+
+    tail = (
+        await mcp.call_tool(
+            "file_get", {"filename": "logs/stream.log", "tail_bytes": 4}
+        )
+    ).structured_content
+    assert base64.b64decode(tail["content_b64"]) == b"6789"
+    assert tail["offset"] == 6
+
+    target.write_bytes(b"ABC")
+    reset_res = (
+        await mcp.call_tool(
+            "file_get", {"filename": "logs/stream.log", "offset": 50}
+        )
+    ).structured_content
+    assert reset_res["reset"] is True
+    assert base64.b64decode(reset_res["content_b64"]) == b"ABC"
+    assert reset_res["next_offset"] == 3
+
+    with pytest.raises(ToolError, match="offset and tail_bytes"):
+        await mcp.call_tool(
+            "file_get",
+            {"filename": "logs/stream.log", "offset": 1, "tail_bytes": 1},
+        )
 
 
 @pytest.mark.asyncio

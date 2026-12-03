@@ -24,17 +24,17 @@ ruff check .
 
 ## 现状与约定
 
-- 176 tests + 22 hardware（默认 skip）across `tests/`, `tests/remote_board/`, `tests/e2e/`
+- **279 non-hardware test defs + 22 hardware**（默认 skip，总计 301 静态定义；上次 Linux 实测为 277 中的 275 passed + 2 Windows-only skipped，2026-11-27 在 `test_auth.py` / `test_gui.py` 新增 2 条用例后需运行 `.\winvenv\Scripts\pytest` 复核）across `tests/`, `tests/remote_board/`, `tests/e2e/`
 - `pytest-asyncio` with `asyncio_mode = "auto"` — no `@pytest.mark.asyncio` decorator needed (but present in some tests)
-- E2E tests (`tests/e2e/`) verify FastMCP 4.x contract: `ToolError` → `isError=True`, stateless multi-call, unknown tool → `NotFoundError`；另含 token 中间件（`test_auth.py`）、参数提示 middleware（`test_param_hint.py`）与 `sc_board` 插件（`test_sc_board.py`）
-- Remote board tests mock the transport layer (paramiko, pyserial)；串口新引擎（buffer/expect/读线程）见 `test_serial_expect.py`
-- **真机 E2E**（唯一例外，默认全 skip）：`tests/e2e/test_hardware.py`，标记 `hardware`。
-  设置环境变量后才跑真实 SSH / 串口：`E2E_SSH_HOST`、`E2E_SSH_USER`、
-  `E2E_SSH_PASSWORD`、`E2E_SERIAL_PORT`、`E2E_SERIAL_BAUD`。未设则跳过，
-  不影响常规 `pytest`。
-- GUI 纯函数测试（配置合并/SSE 解析/端口探测，无 Tk 窗口）见 `tests/test_gui.py`
+- E2E tests (`tests/e2e/`) verify FastMCP 4.x contract: `ToolError` → `isError=True`, stateless multi-call, unknown tool → `NotFoundError`；另含 token/client-id 中间件（`test_auth.py`）、参数提示 middleware（`test_param_hint.py`）与 `sc_board` 插件（`test_sc_board.py`）
+- 纯 Python 内置 TFTP 服务与双轨 `tftp_backend` 切换（真实回环 UDP RRQ/WRQ、`blksize`/`tsize`、510 字节 WRQ EOF 边界、目录穿越拒绝、畸形报文容错）见 `tests/test_builtin_tftp.py`
+- TP-LINK PoE 交换机控制（`security_encode` 算法校验、回环假交换机 HTTP 交互、`1-4` 口映射按串口/IP 上下电、`5-6` 上联口拒控、`poe_enabled` 门控）见 `tests/test_poe_switch.py`
+- Remote board tests mock the transport layer (paramiko, pyserial)；串口新引擎与锁取消/重连容忍见 `test_serial.py` / `test_serial_expect.py` / `test_serial_newlines.py`；SSH 双模式与 `work_dir` 边界见 `test_ssh.py`
+- 统一交互日志/审计与 CLI 回归测试见 `tests/test_interaction_log.py`、`tests/test_mcp_board.py`；GUI 纯函数（`relay_local_*` 联动/增量日志流/线程安全快照/优雅停服）见 `tests/test_gui.py`
+- **真机 E2E**（唯一例外，默认全 skip）：`tests/e2e/test_hardware.py` 与 `tests/e2e/test_tftp_hardware.py`，标记 `hardware`。
+  设置环境变量后才跑真实 SSH / 串口 / TFTP，未设则跳过，不影响常规 `pytest`。
 - 新增测试放 `tests/`（单元）或 `tests/remote_board/`、`tests/e2e/`（分层见上）；硬件相关一律 mock 传输层，不接真实设备
-- 提交前基线：`pytest` 全绿（176 passed, 22 skipped）+ `ruff check src tests` 无本次改动引入的告警
+- 提交前基线：`pytest` 非硬件用例全绿（22 hardware skipped）+ `ruff check src extensions` 零告警
 
 ## 真机 E2E 方案
 

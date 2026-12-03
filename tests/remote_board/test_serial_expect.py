@@ -175,6 +175,10 @@ def test_expect_send_pre_timeout_skips_send(conn):
         "pre_matched": False,
         "post_matched": True,
         "matched_text": "",
+        "pre_matched_text": "",
+        "post_matched_text": "",
+        "output": "",
+        "output_truncated": False,
         "timed_out": True,
         "ignored_stale_bytes": 0,
         "ignored_echo_bytes": 0,
@@ -377,3 +381,121 @@ def test_reader_thread_captures_and_bounds_buffer():
     with open(capture_path, "rb") as fh:
         assert fh.read() == b"1234567890"
     assert bytes(conn._rx_buffer) == b"1234567890"
+
+
+def test_expect_send_returns_post_output_and_phase_matched_texts(conn):
+    """expect_send keeps full post output and separates pre/post matched text."""
+    conn._rx_buffer.extend(b"Hit any key ")
+
+    def _reply(data):
+        if data == b" ":
+            conn._rx_buffer.extend(b"\r\nU-Boot 2024\r\n=>")
+
+    conn._ser.write.side_effect = _reply
+    res = conn.expect_send(
+        pre_pattern="Hit any key",
+        send_data=" ",
+        post_pattern="=>",
+        timeout=0.5,
+    )
+    assert res["pre_matched"] is True
+    assert res["post_matched"] is True
+    assert res["pre_matched_text"] == "Hit any key"
+    assert res["post_matched_text"] == "=>"
+    assert res["matched_text"] == "=>"
+    assert "U-Boot 2024" in res["output"]
+    assert res["output_truncated"] is False
+
+
+def test_expect_send_post_timeout_returns_output_without_pre_bleed(conn):
+    """Post timeout still returns collected output and keeps post_matched_text empty."""
+    conn._rx_buffer.extend(b"READY>")
+    conn._ser.write.side_effect = lambda data: conn._rx_buffer.extend(
+        data + b"TFTP error: Retry count exceeded\r\nWaiting..."
+    )
+
+    res = conn.expect_send(
+        pre_pattern="READY>",
+        send_data="tftpboot\n",
+        post_pattern="Bytes transferred",
+        timeout=0.2,
+    )
+    assert res["timed_out"] is True
+    assert res["pre_matched_text"] == "READY>"
+    assert res["post_matched_text"] == ""
+    assert "Retry count exceeded" in res["output"]
+    assert "Waiting..." in res["output"]
+
+
+def test_expect_send_truncates_output_above_64kb(conn):
+    """Outputs > 64KB keep only the tail and flag output_truncated=True."""
+    big = (b"X" * 1000 + b"\n") * 80  # ~80 KB
+    conn._ser.write.side_effect = lambda data: conn._rx_buffer.extend(
+        data + big + b"DONE\n=>"
+    )
+
+    res = conn.expect_send(
+        pre_pattern="",
+        send_data="flash\n",
+        post_pattern="=>",
+        timeout=0.5,
+    )
+    assert res["post_matched"] is True
+    assert res["output_truncated"] is True
+    assert len(res["output"]) == 64 * 1024
+    assert res["output"].endswith("DONE\n=>")
+
+
+def test_expect_send_absorbs_whitespace_and_prompt_prefixed_echo(conn):
+    """Echo stripping handles late prompt space and '=> cmd' inline echoes."""
+    conn._ser.write.side_effect = lambda _data: conn._rx_buffer.extend(
+        b" => run upgrade\r\nWriting flash...\r\n=>"
+    )
+
+    res = conn.expect_send(
+        pre_pattern="",
+        send_data="run upgrade\r",
+        post_pattern="=>",
+        timeout=0.5,
+    )
+    assert res["post_matched"] is True
+    assert res["matched_after_send"] is True
+    assert res["ignored_echo_bytes"] == len(b" => run upgrade\r\n")
+    assert res["output"] == "Writing flash...\n=>"
+
+
+def test_expect_send_append_line_ending(conn):
+    """append_line_ending=True appends config.line_ending when missing."""
+    conn._config.line_ending = "\r"
+    conn._ser.write.side_effect = lambda data: conn._rx_buffer.extend(
+        data + b"ok\r=>"
+    )
+
+    res = conn.expect_send(
+        pre_pattern="",
+        send_data="version",
+        post_pattern="=>",
+        timeout=0.5,
+        append_line_ending=True,
+    )
+    conn._ser.write.assert_called_once_with(b"version\r")
+    assert res["output"] == "ok\n=>"
+
+
+def test_expect_raw_matches_multiline_regex_across_chunks(conn):
+    """Cross-line regex succeeds even after completed lines drain from _rx_buffer."""
+    conn._rx_buffer.extend(b"header\n")
+
+    def _feed_later():
+        time.sleep(0.05)
+        with conn._rx_lock:
+            conn._rx_buffer.extend(b"second line")
+
+    t = threading.Thread(target=_feed_later, daemon=True)
+    t.start()
+    consumed, matched = conn._expect_raw(
+        re.compile(b"header\nsecond line", re.MULTILINE), 1.0, consume_lines=True
+    )
+    t.join(timeout=1.0)
+    assert matched == b"header\nsecond line"
+    assert consumed == b"header\nsecond line"

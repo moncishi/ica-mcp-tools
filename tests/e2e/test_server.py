@@ -114,14 +114,62 @@ async def test_tool_error_contract():
         assert "test error message" in str(e)
 
 
+def test_ensure_single_instance_detects_occupied_port():
+    """第二个实例：端口被占 → SystemExit 且提示友好。"""
+    import socket
+
+    from mcp_tools import server
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
+        blocker.bind(("0.0.0.0", 0))
+        port = blocker.getsockname()[1]
+        blocker.listen(1)
+
+        with pytest.raises(SystemExit, match="已被占用"):
+            server._ensure_single_instance(port)
+
+
+def test_ensure_single_instance_passes_when_port_free():
+    """端口空闲 → 不抛异常（正常继续启动）。"""
+    import socket
+
+    from mcp_tools import server
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("0.0.0.0", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+
+        server._ensure_single_instance(port)  # 不应抛 SystemExit
+
+
+def test_main_exits_when_port_occupied(monkeypatch):
+    """main() 在端口被占时退出，不启动 uvicorn（单实例约定）。"""
+    import socket
+
+    from mcp_tools import server
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
+        blocker.bind(("0.0.0.0", 0))
+        port = blocker.getsockname()[1]
+        blocker.listen(1)
+
+        def fake_run(app, **kwargs):
+            raise AssertionError("uvicorn.run must not be called")
+
+        monkeypatch.setattr(server.uvicorn, "run", fake_run)
+        monkeypatch.setattr(server, "load_config", lambda: server.AppConfig(port=port))
+
+        with pytest.raises(SystemExit, match="已被占用"):
+            server.main()
+
+
 def test_main_disables_uvicorn_logging_without_stderr(monkeypatch):
     """Windowed exe: sys.stderr is None → uvicorn log_config must be None.
 
     uvicorn's default formatter calls stream.isatty() and crashes when
     stderr is None (frozen --noconsole process).  Regression guard.
     """
-    import uvicorn
-
     from mcp_tools import server
 
     captured: dict = {}
@@ -131,6 +179,9 @@ def test_main_disables_uvicorn_logging_without_stderr(monkeypatch):
 
     monkeypatch.setattr(server.uvicorn, "run", fake_run)
     monkeypatch.setattr(server, "load_config", lambda: server.AppConfig(port=3456))
+    # 单实例检测与 uvicorn 端口绑定无关（测试进程不占用 3456 即通过；
+    # 本机挂着服务时跳过，避免误失败）
+    monkeypatch.setattr(server, "_ensure_single_instance", lambda port: None)
     monkeypatch.setattr(sys, "stderr", None)
 
     server.main()
@@ -151,6 +202,7 @@ def test_main_keeps_uvicorn_logging_with_stderr(monkeypatch):
 
     monkeypatch.setattr(server.uvicorn, "run", fake_run)
     monkeypatch.setattr(server, "load_config", lambda: server.AppConfig(port=3456))
+    monkeypatch.setattr(server, "_ensure_single_instance", lambda port: None)
 
     server.main()
 

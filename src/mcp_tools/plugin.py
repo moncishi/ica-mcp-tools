@@ -62,7 +62,7 @@ def _module_within(module: object, scan: Path) -> bool:
 def discover_user_plugins(
     mcp: FastMCP,
     scan_path: str = "./extensions/",
-) -> None:
+) -> list[object]:
     """Scan *scan_path* for plugin packages and register their tools.
 
     The *scan_path* directory is added to ``sys.path`` so that its
@@ -70,13 +70,14 @@ def discover_user_plugins(
     ``extensions.my_plugin``).
 
     Failed plugins are skipped with a ``[SKIP]`` warning; the server
-    continues unaffected.
+    continues unaffected.  Returns the successfully registered modules.
     """
+    loaded: list[object] = []
     scan = Path(scan_path).resolve()
 
     if not scan.is_dir():
         logger.info("Plugin scan path '%s' does not exist — skipping.", scan)
-        return
+        return loaded
 
     scan_str = str(scan)
     if scan_str not in sys.path:
@@ -107,6 +108,7 @@ def discover_user_plugins(
 
         try:
             mod.register(mcp)  # type: ignore[union-attr]
+            loaded.append(mod)
             logger.info("Plugin '%s' registered successfully.", module_name)
         except Exception:
             logger.warning(
@@ -114,3 +116,5 @@ def discover_user_plugins(
                 module_name,
                 exc_info=True,
             )
+
+    return loaded

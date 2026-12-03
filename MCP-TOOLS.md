@@ -5,6 +5,8 @@
 ## 目录
 
 - [通用说明](#通用说明)
+- [服务端与客户端配置](#服务端与客户端配置)
+- [环境自发现（host_status）](#环境自发现host_status)
 - [SSH 工具组（remote_board）](#ssh-工具组remote_board)
 - [Serial 工具组（remote_board）](#serial-工具组remote_board)
 - [sc_board 插件工具组](#sc_board-插件工具组)
@@ -39,11 +41,190 @@
 
 ### 鉴权
 
-配置 `token` 非空时，MCP 客户端连接需携带该 token；留空则不鉴权。
+配置 `token` 非空时，MCP 客户端连接需携带 `X-MCP-Token`；留空则不鉴权。公网中继另用 `X-API-Key`，见[服务端与客户端配置](#服务端与客户端配置)的[三把 token 的分工](#三把-token-的分工)。
 
 ### 参数名拼错时
 
 传了未知参数或拼错参数名时，错误信息末尾会附上该工具的完整参数表（`Available params for <tool> (* = required): port*, baudrate, capture_file`），照表一次重试即可，无需回查文档。
+
+---
+
+## 服务端与客户端配置
+
+服务端固定使用 **streamable-http** 传输（`stateless_http=true`），MCP 端点路径为 **`/mcp`**，监听 `0.0.0.0:<port>`（默认 3456）。客户端只需拿到「怎么连 + 怎么鉴权」，工具列表由服务端决定，客户端无需随工具集变化改动。
+
+### 服务端侧
+
+**1. 配置文件** `config/mcp-server.config.json`（字段全表见 [usage.md §3](usage.md)）：
+
+```json
+{
+  "port": 3456,
+  "plugin_scan_path": "./extensions/",
+  "token": "",
+  "work_dir": "D:\\ica-mcp"
+}
+```
+
+只有这几项与「客户端能否连上」相关：
+
+| 字段 | 作用 |
+|------|------|
+| `port` | 监听端口，客户端 URL 里的 `:<port>` 必须与之一致 |
+| `token` | 非空时**所有** HTTP 请求必须带 `X-MCP-Token: <token>`，否则 401；空 = 不鉴权（仅调试用） |
+| `plugin_scan_path` | 插件目录，决定 `sc_board` 那组工具是否出现 |
+
+> 其余字段（`work_dir`/`tftpd32_dir`/`tunnel_forwards` 等）只影响工具行为，不影响连接。
+
+**2. 启动**（单实例：一台电脑只跑一个服务）：
+
+```powershell
+.\winvenv\Scripts\python -m mcp_tools.server
+```
+
+端口已被占用会直接退出报「端口已被占用」。也可用 GUI「启动服务」。
+
+**3. 自检**（确认服务活着、鉴权头正确）：
+
+```bash
+curl -sS -N --ssl-no-revoke -X POST "http://127.0.0.1:3456/mcp" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+返回 SSE 的 `event: message` + `data: {"jsonrpc":"2.0",...}` 即正常；`token` 非空时补 `-H "X-MCP-Token: <token>"`。
+
+### 客户端侧
+
+URL 规则：`http://<服务端地址>:<port>/mcp`。**局域网**填服务端内网 IP；**跨网**走公网中继（见文末「公网中继」）。`token` 非空时必须在请求头带 `X-MCP-Token`。
+
+**Claude Code**（`~/.claude/settings.json` 或项目 `.claude/settings.json`）：
+
+```json
+{
+  "mcpServers": {
+    "personal-tools": {
+      "type": "url",
+      "url": "http://192.168.1.10:3456/mcp",
+      "headers": { "X-MCP-Token": "<token>" }
+    }
+  }
+}
+```
+
+**通用 `mcpServers` JSON**（Claude Desktop / Cursor / Copilot 等）：
+
+```json
+{
+  "mcpServers": {
+    "ica-mcp": {
+      "type": "http",
+      "url": "http://192.168.1.10:3456/mcp",
+      "headers": { "X-MCP-Token": "<token>" }
+    }
+  }
+}
+```
+
+`token` 为空时删掉 `headers` 整行即可。
+
+**Devin CLI**：
+
+```bash
+devin mcp add ica-mcp http://192.168.1.10:3456/mcp -H "X-MCP-Token: <token>"
+```
+
+### 公网中继（跨网访问）
+
+Remote PC 与 Test PC 不同网、都没有公网 IP 时，走 Cloudflare Worker 中转。Test PC 主动出站连 Worker，无需端口映射。
+
+**Test PC 侧**配置（本机 `config/mcp-server.config.json`，真实 token 不写入入库的 demo 文件）：
+
+```json
+{
+  "relay_enabled": true,
+  "relay_worker_url": "wss://relay.monci.top/relay",
+  "relay_token": "<与 Worker RELAY_TOKEN 一致>",
+  "relay_name": "a003721",
+  "relay_local_url": "http://127.0.0.1:3456/mcp",
+  "relay_local_token": ""
+}
+```
+
+- `relay_name`：本机身份名，仅 `A-Za-z0-9_-`，空 = `default`；多台 Test PC 时**每台唯一**。
+- `relay_local_token`：本地服务 `token` 非空时填同一个值，空则留空。
+- `relay_enabled: true` 时 `python -m mcp_tools.server` 会自动后台连接；也可独立运行 `python -m mcp_tools.relay_client`。日志出现 `connected: wss://…/relay` 即接入成功。
+
+**Remote PC 侧**客户端：URL 换成 `https://relay.monci.top/mcp`，用 `X-API-Key` 鉴权，`X-TestPC` 选择目标 Test PC（必须与 `relay_name` 完全一致）：
+
+```json
+{
+  "mcpServers": {
+    "ica-mcp-a003721": {
+      "type": "http",
+      "url": "https://relay.monci.top/mcp",
+      "headers": {
+        "X-API-Key": "<与 Worker MCP_API_KEY 一致>",
+        "X-TestPC": "a003721",
+        "X-Client-ID": "dev-laptop-01"
+      }
+    }
+  }
+}
+```
+
+`X-Client-ID` 可选，用于 Test PC 日志区分「谁在操作」。目标 Test PC 未连上时 Worker 返回 `503 {"error":"relay offline: Test PC 未连接"}`，重连后自动恢复。
+
+### 鉴权速查
+
+| 场景 | 端点 | 鉴权头 | 值的来源 |
+|------|------|--------|----------|
+| 局域网直连 | `http://<host>:3456/mcp` | `X-MCP-Token`（`token` 非空时） | 本机 config 的 `token` |
+| 公网中继（Remote PC → Worker） | `https://relay.monci.top/mcp` | `X-API-Key` + `X-TestPC` | Worker secret `MCP_API_KEY` |
+| 中继接入（Test PC → Worker） | `wss://relay.monci.top/relay` | `Authorization: Bearer <relay_token>` | Worker secret `RELAY_TOKEN` |
+
+### 三把 token 的分工
+
+Worker 侧有两个**互不通用**的密钥，本机还有一个本地鉴权 token。按「谁持有」记，别按名字记：
+
+| 值（示例） | 名称 | 持有者 | 填在哪 |
+|------------|------|--------|--------|
+| `<RELAY_TOKEN 示例>` | `RELAY_TOKEN` | Test PC 自己 | 本机 config 的 `relay_token`（GUI「中转接入 token」） |
+| `<MCP_API_KEY 示例>` | `MCP_API_KEY` | Remote PC 的 MCP 客户端 | 客户端 `X-API-Key` 头 |
+| （自定义） | 本地服务 token | 局域网直连客户端 | 本机 config 的 `token` ↔ 客户端 `X-MCP-Token` 头 |
+
+**关键：`/relay` 与 `/mcp` 的鉴权各自独立**（`src/index.ts:49`、`src/index.ts:62`）。`/mcp` 的鉴权与 `X-TestPC` 无关——先过 key 校验，再按 `X-TestPC` 路由。所以报 401 只能说明 key 不对，不要往 `relay_name` 上找。
+
+**规格与来历**：
+
+- 两把 Worker 密钥都是 32 字符 URL-safe base64（解出来 24 字节随机数），无内置语义，属随机生成的共享密钥。
+- 下发方式为 Cloudflare secret（`wrangler secret put MCP_API_KEY` / `wrangler secret put RELAY_TOKEN`），线上值只存在于 Cloudflare；本地开发副本在 `thirdparty/worker/.dev.vars`（已 gitignore，不入库）。
+- 生成方式无脚本约束：`python -c "import secrets;print(secrets.token_urlsafe(24))"` 或由 wrangler 交互输入即可。
+- **`thirdparty/worker/.dev.vars`、`node_modules/` 与 `.wrangler/` 未入库**（Worker 源码随仓库维护，详见 `.gitignore` 与 [docs/architecture.md](docs/architecture.md)），因此这些 key 没有任何 git 历史。一旦丢失只能去 Cloudflare 重设，且所有客户端配置需同步更新。
+
+### 连接错误定位
+
+| 现象 | 原因 | 处理 |
+|------|------|------|
+| `401 Unauthorized`（含 `SSE fallback also failed … 401`） | `X-API-Key` 不是 `MCP_API_KEY`；最常见是误填了 `RELAY_TOKEN`。客户端先试 Streamable HTTP、失败再回退 SSE，两条路径都 401，说明与传输方式无关，纯粹是 key 错 | 换成 `MCP_API_KEY`；`X-TestPC` 保持原值即可 |
+| `503 {"error":"relay offline: Test PC 未连接"}` | `X-TestPC` 与目标 Test PC 的 `relay_name` 不一致，或该 PC 未连上 Worker | 核对 `relay_name`（仅 `A-Za-z0-9_-`，大小写敏感）；看 Test PC 日志有无 `connected: wss://…/relay` |
+| `{"error":"unauthorized"}`（局域网） | 未带或带错 `X-MCP-Token`，而 config 的 `token` 非空 | 客户端头与 config `token` 保持一致 |
+| 连上但工具不全 | 插件未加载（如 `sc_board` 那 5 个工具） | 检查 `plugin_scan_path` 与启动日志的 plugin registered 行 |
+
+---
+
+## 环境自发现（host_status）
+
+### host_status
+
+一次性发现当前 Test PC 的串口列表、活跃会话、本机可用 IPv4 网卡及 `work_dir`（**绝不打开任何串口硬件**，零 DTR/RTS 复位风险）。
+
+| 参数 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `target_host` | str | `""` | 可选：目标板卡 IP 或主机名；传入时通过 UDP 路由探测出站 `preferred_ip`（U-Boot `serverip` 参考） |
+
+**返回**：`{"serial_ports": [...], "connections": [...], "network": {"interfaces": [...], "preferred_ip": str | null}, "work_dir": str, "poe": {"enabled": bool, ...}}`（当配置 `poe_enabled=true` 时，`poe.ports` 返回 `1-4` 口与板卡串口/IP 映射，对应 `serial_ports` 条目附带 `poe_port`/`board_ip`；目标不可达时 `preferred_ip` 为 `null` 并附 `probe_error`，调用本身不报错）。
 
 ---
 
@@ -59,11 +240,12 @@
 |------|------|--------|------|
 | `host` | str | 必填 | 目标主机 IP 或域名 |
 | `port` | int | `22` | SSH 端口 |
-| `username` | str | 必填 | 登录用户名 |
-| `password` | str | 必填 | 登录密码 |
+| `username` | str | `""` | 登录用户名 |
+| `password` | str | `""` | 登录密码 |
+| `private_key` | str | `""` | 可选：server 主机上的 SSH 私钥文件路径 |
 | `timeout` | float | `30.0` | 连接超时（秒） |
 
-**返回**：`"Connected: ssh://{host}:{port}"`
+**返回**：`"Connected: ssh://{host}:{port}"`（同地址重连会自动先断开旧会话）。
 
 ### ssh_disconnect
 
@@ -77,7 +259,7 @@
 
 ### ssh_execute
 
-在远程主机上执行一条 shell 命令并等待完成。
+在远程主机上执行一条 **单次隔离** shell 命令（`exec_command`）并等待完成。最适合依赖精确 `exit_code` 与 `[stderr]` 隔离的自动化断言。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
@@ -85,29 +267,38 @@
 | `command` | str | 必填 | 要执行的 shell 命令 |
 | `timeout_s` | float | `30.0` | 命令超时（秒） |
 
-**返回**：包含 `stdout`、`stderr`、`exit_code` 的结构化结果。
+**返回**：包含 `stdout`、`stderr`、`exit_code` 的结果；若连接已断开会自动清理注册表并报错。
+
+### ssh_shell_open / ssh_shell_exec / ssh_shell_send / ssh_shell_close
+
+基于 `invoke_shell()` 的**持久化交互 PTY 会话**，在关闭前连续保持 `cd` 工作目录、环境变量 `export` 与交互式上下文：
+
+- **`ssh_shell_open(connection_id, term="vt100", width=160, height=48, wait_s=1.0)`**：开启持久交互 Shell（重复调用幂等）并返回初始提示/Banner。
+- **`ssh_shell_exec(connection_id, command, prompt_pattern="", timeout_s=30.0)`**：在持久 Shell 中执行命令。默认通过内置完成哨兵识别命令结束并提取精确 `exit_code`；交互式子菜单/CLI 可传 `prompt_pattern`（如 `"=>"` / `"re:..."`）。
+- **`ssh_shell_send(connection_id, data="", read_timeout_s=0.5)`**：发送原始按键/控制符（如 `"\x03"` 发 Ctrl+C）或交互应答并读取回显。
+- **`ssh_shell_close(connection_id)`**：关闭 PTY Shell 通道。
 
 ### ssh_upload
 
-从 MCP server 主机上传文件到远程主机（优先 SFTP，失败自动回退 SCP）。
+从 MCP server 主机 `work_dir` 内上传文件到远程主机（优先 SFTP，运行期 SFTP 异常自动回退 SCP）。
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
 | `connection_id` | str | 活动 SSH 连接 ID |
-| `local_path` | str | server 主机上的源文件路径 |
+| `local_path` | str | server 主机 `work_dir` 内的源文件路径（相对路径按 `work_dir` 解析，拒绝越界） |
 | `remote_path` | str | 远程主机上的目标路径 |
 
 **返回**：成功/失败信息。
 
 ### ssh_download
 
-从远程主机下载文件到 MCP server 主机。
+从远程主机下载文件到 MCP server 主机 `work_dir` 内的指定精确路径（优先 SFTP，运行期 SFTP 异常自动回退 SCP；自动创建缺失父目录）。
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
 | `connection_id` | str | 活动 SSH 连接 ID |
 | `remote_path` | str | 远程主机上的源文件路径 |
-| `local_path` | str | server 主机上的目标路径 |
+| `local_path` | str | server 主机 `work_dir` 内的精确目标路径（拒绝越界） |
 
 **返回**：成功/失败信息。
 
@@ -120,12 +311,12 @@
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `connection_id` | str | 必填 | 目标板卡的 SSH 连接 ID |
-| `source_host` | str | 必填 | 源 Ubuntu 主机地址 |
-| `source_username` | str | 必填 | 源主机用户名 |
 | `source_path` | str | 必填 | 源文件在 Ubuntu 上的路径 |
 | `remote_path` | str | 必填 | 目标板卡上的路径 |
-| `source_password` | str | `""` | 源主机密码 |
-| `source_port` | int | `22` | 源主机 SSH 端口 |
+| `source_host` | str | `""` | 源 Ubuntu 主机地址（空则回退 `config.server_host`） |
+| `source_username` | str | `""` | 源主机用户名（空则回退 `config.server_user`） |
+| `source_password` | str | `""` | 源主机密码（空且配置了 `server_key_path` 时尝试私钥） |
+| `source_port` | int | `0` | 源主机 SSH 端口（0 则回退 `config.server_port`，默认 22） |
 | `timeout_s` | float | `60.0` | 超时（秒） |
 
 **返回**：`{"size", "md5", "sha256", ...}` 校验信息（与 file_pull 一致的风格）。
@@ -138,13 +329,13 @@
 
 ### serial_status
 
-查询串口状态（是否存在、是否被占用），用于刷机前检查。
+查询单个串口状态（仅查操作系统枚举与服务端活跃连接注册表，**绝不打开串口硬件**，零 DTR/RTS 复位风险）。
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
 | `port` | str | 串口名，如 `COM3` 或 `/dev/ttyUSB0` |
 
-**返回**：`{"port", "exists", "in_use", "error"}`
+**返回**：`{"port", "exists", "in_use", "connected", "connection_id", "reconnecting", "baudrate", "description", "hwid", "error"}`
 
 ### serial_connect
 
@@ -155,6 +346,10 @@
 | `port` | str | 必填 | 串口名 |
 | `baudrate` | int | `0` | 波特率；`0` 表示使用配置的默认值（默认 115200） |
 | `capture_file` | str | `""` | 可选：将全部接收数据落盘到 work_dir 内的文件。**追加模式**：重连时传同一路径即续写同一条时间线 |
+| `line_ending` | str | `"\n"` | 连接级默认终止符：`\n` / `\r`（CR-only 控制台，多数 U-Boot 需此值）/ `\r\n`；也接受字面写法 `"\\r"`。`serial_execute` 自动追加此值，`serial_expect_send` 可传 `append_line_ending=true` 启用。**接收数据始终归一为 `\n`** |
+| `dtr` | bool \| null | `null` | 打开串口前预置 DTR 电平（先设后 `open()`），`null` 保持驱动默认 |
+| `rts` | bool \| null | `null` | 打开串口前预置 RTS 电平（先设后 `open()`），`null` 保持驱动默认 |
+| `reconnect_grace_s` | float | `0.0` | 板卡硬重启引发 USB-UART 短暂重枚举时的自动重连宽限期（秒）；`0` = 立即报断开 |
 
 **返回**：`"Connected: serial://{port}"`。同一端口重复 connect 会自动先断开旧会话（Windows 端口独占）。重连未传 `capture_file` 时返回中附带警告（采集已停止）；仅换波特率请用 [`serial_set_baud`](#serial_set_baud)，不要断开重连。
 
@@ -168,20 +363,35 @@
 
 **返回**：`"Disconnected: {connection_id}"`
 
+### serial_execute
+
+在稳定提示符状态下发送命令并等待提示符返回：自动追加连接级 `line_ending`、剥离命令回显与结尾提示符。
+
+| 参数 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `connection_id` | str | 可省略 | 见[连接 ID](#连接-idconnection_id) |
+| `command` | str | 必填 | 要执行的命令（无需自带结尾换行） |
+| `timeout_s` | float | `30.0` | 超时（秒） |
+
+**返回**：`{"output": str, "timed_out": bool, "duration_ms": float}`
+
 ### serial_send
 
 向串口写入数据，不等待响应（响应用 `serial_read` 读取）。
 
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `connection_id` | str | 可省略：见[连接 ID](#连接-idconnection_id) |
-| `data` | str | 要写入的文本；支持 `\xNN` 转义，如 `"\x03"` 发送 Ctrl+C |
+| 参数 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `connection_id` | str | 可省略 | 见[连接 ID](#连接-idconnection_id) |
+| `data` | str | `""` | 要写入的文本；支持 `\xNN` 转义，如 `"\x03"` 发送 Ctrl+C |
+| `timeout_s` | float \| null | `null` | 可选：等锁与串口写超时上限（秒）；`null` 沿用连接默认（30s） |
+
+> ⚠️ **不会自动追加换行**：`data` 按原样写出，`serial_connect` 的 `line_ending` 在此不生效。要让设备执行命令，须自己带行尾，如 `"data": "ls\r"`。U-Boot 多数只认 CR（`\r`），不认 LF。
 
 **返回**：`"Sent {n} bytes"`
 
 ### serial_expect_send
 
-**"等待提示符 → 发送 → 等待响应"三步合一**，刷机脚本的基本操作单元。等待期间逐行消费旧输出，设备持续刷屏也不会卡住会话。
+**"等待提示符 → 发送 → 等待响应"三步合一**，刷机脚本的基本操作单元。等待期间消费旧输出的同时收集 `post_pattern` 阶段过程日志（含超时场景，上限 64 KB 尾部保留）。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
@@ -191,19 +401,22 @@
 | `post_pattern` | str | `""` | 发送后等待的文本（或 `re:<正则>`）；空 = 不等待 |
 | `timeout_s` | float | `10.0` | 每个等待阶段各自的超时（秒） |
 | `legacy_match` | bool | `false` | `true` 恢复旧行为（可命中发送前残留与命令回显），一般不需要 |
+| `append_line_ending` | bool | `false` | `true` 且 `send_data` 非空、未以 CR/LF 结尾时自动追加连接级 `line_ending`；按键输入请保持 `false` |
 
-**严格 post 匹配**（默认）：`post_pattern` 只在**发送之后**到达的数据中匹配——发送前的残留缓冲被丢弃（计数见 `ignored_stale_bytes`），命令回显行被吸收（计数见 `ignored_echo_bytes`）。因此 `post_matched: true` 真正表示"设备在你的命令之后产生了该 pattern"，不会被 `=> run upgrade_all` 的回显或上一步残留误命中（客户实测踩过的假完成）。丢弃的字节不会丢失：`capture_file` 里有完整记录。`send_data` 为空（纯等待）时保持旧语义，可匹配调用前已积压的数据。
+**换行说明**：`append_line_ending` 默认为 `false` 以保护 `" "` 等按键输入；发普通命令时可自行在 `send_data` 拼 `\r`，或传 `"append_line_ending": true`。
 
-**返回**：`{"pre_matched", "post_matched", "matched_text", "timed_out", "ignored_stale_bytes", "ignored_echo_bytes", "matched_after_send"}`
-- 未指定的等待阶段对应字段为 `True`（视为通过）；
-- 只有所请求的 pattern 在超时内没出现时 `timed_out` 才为 `True`；
+**严格 post 匹配**（默认）：`post_pattern` 只在**发送之后**到达的数据中匹配——发送前的残留缓冲被丢弃（计数见 `ignored_stale_bytes`），命令回显行（含带前导空格或 `=> cmd` 前缀的回显）被吸收（计数见 `ignored_echo_bytes`）。因此 `post_matched: true` 真正表示"设备在你的命令之后产生了该 pattern"。
+
+**返回**：`{"pre_matched", "post_matched", "matched_text", "pre_matched_text", "post_matched_text", "output", "output_truncated", "timed_out", "ignored_stale_bytes", "ignored_echo_bytes", "matched_after_send"}`
+- `output` 包含吸收回显后至匹配结束（含超时前已输出内容）的过程输出，最多保留尾部 64 KB（超限时 `output_truncated=true`）；
+- `pre_matched_text` / `post_matched_text` 分开记录两阶段匹配文本，post 超时时 `post_matched_text` 为空；
 - `matched_after_send` 为 `true` 才表示 post 匹配命中的是发送后的新数据。
 
-**示例**（等 U-Boot 提示符后按任意键进入）：
+**示例**（等 U-Boot 提示符后按任意键进入；`send_data` 是单个空格，按键输入不带行尾）：
 
 ```json
 {
-  "connection_id": "serial://COM3:115200",
+  "connection_id": "serial://COM3",
   "pre_pattern": "Hit any key to stop autoboot",
   "send_data": " ",
   "post_pattern": "=>",
@@ -218,7 +431,7 @@
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `connection_id` | str | 可省略 | 见[连接 ID](#连接-idconnection_id) |
-| `timeout_s` | float | `5.0` | 等待新数据的时长（秒） |
+| `timeout_s` | float | `5.0` | 总超时上限（秒，包含等锁与等新数据；串口一直被占用时及时报 `busy`） |
 
 **返回**：UTF-8 解码后的文本；无数据返回 `"(no data)"`。
 
@@ -241,23 +454,23 @@ sc_board 是通过插件系统动态加载的扩展工具集（位于 `extension
 
 ### tftp_control
 
-启动 / 停止 / 查询内置 tftpd32 服务。刷机时给板卡提供固件下载源。
+启动 / 停止 / 查询 TFTP 服务（双轨切换：`config.tftp_backend = "builtin"` 使用纯 Python 内置 TFTP，默认 `"tftpd32"` 使用外置 `tftpd32.exe`；监听端口由 `config.tftp_port` 指定，默认 `69`）。刷机时给板卡提供固件下载源。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `action` | str | 必填 | `start` / `stop` / `status` |
 | `directory` | str | `""` | TFTP 根目录（仅 start 有效）；限 work_dir 内；空 = 使用配置的 `tftpd32_dir`/work_dir |
 
-**返回**：`{"running": bool, "tftp_dir": str}`
+**返回**：`{"running": bool, "backend": "builtin" | "tftpd32", "port": int, "tftp_dir": str, "port_69_bound": bool | null, "owned_by_server": bool, "local_ips": [...]}`（`local_ips` 于 `start` 时返回）。
 
 ### tunnel_control
 
-管理到构建服务器的反向 SSH 隧道（start 时需提供服务器密码，密码仅存内存、不落盘）。
+管理到构建服务器的反向 SSH 隧道（支持密码或配置的 `server_key_path` 私钥；密码仅存内存、不落盘）。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `action` | str | 必填 | `start` / `stop` / `status` |
-| `password` | str | `""` | 构建服务器密码（仅 start 需要） |
+| `password` | str | `""` | 构建服务器密码（start 且未配 `server_key_path` 时必填） |
 
 start 前提：配置中 `tunnel_forwards` 非空（定义端口转发规则）。
 
@@ -270,34 +483,49 @@ start 前提：配置中 `tunnel_forwards` 非空（定义端口转发规则）�
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `source_path` | str | 必填 | 构建服务器上的文件路径 |
-| `password` | str | 必填 | 构建服务器密码 |
+| `password` | str | `""` | 构建服务器密码（未配 `server_key_path` 时必填） |
 | `local_name` | str | `""` | 本地保存文件名（work_dir 内）；空 = 保留原文件名 |
 
 **返回**：`{"size", "md5", "sha256", "local_path"}`
 
 ### file_get
 
-读取 work_dir 内的文件内容，以 base64 返回（供 MCP 客户端取回产物）。
+读取 work_dir 内的文件内容，以 base64 返回（支持偏移续读与尾部日志抓取）。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `filename` | str | 必填 | work_dir 内的文件名 |
-| `max_bytes` | int | `67108864`（64MB） | 读取大小上限 |
+| `max_bytes` | int | `67108864`（64MB） | 单次最大读取字节数 |
+| `offset` | int | `0` | 起始偏移（>=0，若超出文件当前长度则重置为 0 且 `reset=true`；与 `tail_bytes` 互斥） |
+| `tail_bytes` | int | `0` | 仅读取文件末尾至多该字节数（与 `offset` 互斥） |
 
-**返回**：`{"content_b64": str, "size": int}`
+**返回**：`{"content_b64": str, "size": int, "total_size": int, "offset": int, "next_offset": int, "truncated": bool, "reset": bool}`
+
+### poe_control
+
+控制与查询 TP-LINK TL-SG2206LP 交换机板卡上下电（需在 config 配置 `poe_enabled: true`、`poe_host`、`poe_user`、`poe_password` 与 `poe_ports` 映射；仅 1–4 口支持 PoE 上电/下电/重启，5–6 口为上联 uplink 仅支持链路与速率读取）。
+
+| 参数 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `action` | str | 必填 | `status` / `on` / `off` / `cycle` / `linkrate` |
+| `ports` | list[int] \| str \| int | `null` | 指定交换机端口（仅 1–4，如 `[1, 2]`、`"1,2"` 或 `1`） |
+| `serial` | str | `""` | 按配置 `poe_ports` 中的串口号定位目标口（如 `"COM3"`） |
+| `ip` | str | `""` | 按配置 `poe_ports` 中的板卡 IP 定位目标口（如 `"192.168.1.10"`） |
+
+**返回**：包含 `ports`（每口角色 `poe`/`uplink`、映射串口/IP、供电/链路/实时收发 Mbps）与 `mappings`；`status` 另含 `global_power`。注意：交换机管理 CPU 较弱，工具内部已串行加锁与防高频间隔，禁止外部高频轮询。
 
 ---
 
 ## 典型刷机调用序列
 
 ```
-1. serial_status        → 确认串口空闲
-2. tftp_control start   → 启动 TFTP，目录指向固件
-3. serial_connect       → 打开串口（可带 capture_file 留档）
+1. host_status          → 确认空闲串口与面向板卡的本机 serverip（绝不触发串口复位）
+2. tftp_control start   → 启动 TFTP，返回实际服务目录与可用 IP
+3. serial_connect       → 打开串口（可设 dtr/rts、capture_file、reconnect_grace_s）
 4. serial_expect_send   → 等 "Hit any key" → 发空格 → 等 U-Boot "=>"
-4b. serial_set_baud     → 需要切换速率时就地改波特率（不必重连，capture 不断档）
-5. serial_send          → 设置 bootargs / tftp 命令（或逐条 expect_send）
-6. serial_read          → 观察下载与烧写日志
+4b. serial_set_baud     → 板端切波特率后就地改主机端速率（不断会话、capture 不断档）
+5. serial_expect_send   → 发送升级命令并检查返回 output 中的实际烧写结果
+6. serial_execute       → 进系统后直接执行测试命令（自动带 line_ending 并剥回显）
 7. serial_disconnect    → 收尾
 8. tftp_control stop    → 关闭 TFTP
 ```

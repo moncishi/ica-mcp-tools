@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -64,6 +65,44 @@ class _FakeChannel:
         if self._out or self._err:
             raise AssertionError("recv_exit_status() called before draining")
         return self._exit_code
+
+
+class _HungChannel:
+    """Channel whose command never exits: exit_status_ready() is always False.
+
+    ``recv_exit_status`` must never be reached on this fake — the timeout
+    path has to close the channel and return partial output instead.
+    """
+
+    def __init__(self, out: bytes = b"", err: bytes = b""):
+        self._out = bytearray(out)
+        self._err = bytearray(err)
+        self.close_called = False
+
+    def recv_ready(self) -> bool:
+        return bool(self._out)
+
+    def recv(self, n: int) -> bytes:
+        chunk = bytes(self._out[:n])
+        del self._out[:n]
+        return chunk
+
+    def recv_stderr_ready(self) -> bool:
+        return bool(self._err)
+
+    def recv_stderr(self, n: int) -> bytes:
+        chunk = bytes(self._err[:n])
+        del self._err[:n]
+        return chunk
+
+    def exit_status_ready(self) -> bool:
+        return False
+
+    def close(self) -> None:
+        self.close_called = True
+
+    def recv_exit_status(self) -> int:
+        raise AssertionError("recv_exit_status() must not be called on timeout")
 
 
 @pytest.fixture
@@ -158,6 +197,37 @@ async def test_execute_large_output_does_not_deadlock(conn, mock_client):
 
     assert result.exit_code == 0
     assert len(result.output) == len(payload)
+
+
+@pytest.mark.asyncio
+async def test_execute_timeout_returns_partial_output(conn, mock_client):
+    """A command that never exits returns within a bounded time, keeping output.
+
+    Regression guard for the timeout bug: the old code called
+    ``recv_exit_status()`` unconditionally after the deadline, which blocks
+    forever when the process never exits.
+    """
+    chan = _HungChannel(out=b"partial stdout\n", err=b"partial stderr")
+    stdout = MagicMock()
+    stdout.channel = chan
+    stderr = MagicMock()
+    mock_client.exec_command = MagicMock(return_value=(MagicMock(), stdout, stderr))
+
+    async def _to_thread(fn, *args, **kwargs):
+        return fn()
+
+    with patch("asyncio.to_thread", side_effect=_to_thread):
+        start = time.monotonic()
+        result = await conn.execute("sleep 100", timeout=0.02)
+        elapsed = time.monotonic() - start
+
+    assert elapsed < 2.0
+    assert result.timed_out is True
+    assert result.exit_code == -1
+    assert "partial stdout" in result.output
+    assert "[stderr]" in result.output
+    assert "partial stderr" in result.output
+    assert chan.close_called is True
 
 
 @pytest.mark.asyncio
@@ -273,3 +343,152 @@ async def test_execute_not_connected():
     conn = SSHConnection()
     with pytest.raises(RuntimeError, match="not connected"):
         await conn.execute("ls", timeout=10.0)
+
+
+@pytest.mark.asyncio
+async def test_runtime_sftp_failure_falls_back_to_scp(mock_client, mock_sftp, tmp_path):
+    """Runtime SFTP failure closes SFTP and transparently retries over SCP."""
+    conn = SSHConnection()
+    conn._client = mock_client
+    conn._sftp = mock_sftp
+    mock_sftp.put.side_effect = RuntimeError("sftp subsystem died mid-transfer")
+    mock_sftp.get.side_effect = RuntimeError("sftp subsystem died mid-download")
+
+    scp = MagicMock()
+    scp_client = MagicMock()
+    scp_client.return_value.__enter__.return_value = scp
+
+    local_up = tmp_path / "fw.bin"
+    local_up.write_bytes(b"PAYLOAD")
+    local_down = tmp_path / "out.bin"
+
+    async def _to_thread(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    with (
+        patch("asyncio.to_thread", side_effect=_to_thread),
+        patch("mcp_tools.tools.remote_board.ssh.SCPClient", scp_client),
+        patch("os.path.getsize", return_value=7),
+    ):
+        up_res = await conn.upload(str(local_up), "/tmp/fw.bin")
+        assert up_res.bytes_transferred == 7
+        assert conn._sftp is None
+        scp.put.assert_called_once_with(str(local_up), remote_path="/tmp/fw.bin")
+
+        conn._sftp = mock_sftp
+        down_res = await conn.download("/tmp/out.bin", str(local_down))
+        assert down_res.bytes_transferred == 7
+        assert conn._sftp is None
+        scp.get.assert_called_once_with("/tmp/out.bin", local_path=str(local_down))
+
+
+@pytest.mark.asyncio
+async def test_persistent_shell_preserves_context_and_captures_exit_code():
+    """invoke_shell persistent session extracts clean output and exit_code."""
+    conn = SSHConnection()
+    client = MagicMock()
+    conn._client = client
+
+    out_buf = bytearray(b"Welcome to DUT\r\nroot@dut:~# ")
+
+    class FakeShellChannel:
+        closed = False
+
+        def recv_ready(self):
+            return bool(out_buf)
+
+        def recv(self, n):
+            chunk = bytes(out_buf[:n])
+            del out_buf[:n]
+            return chunk
+
+        def recv_stderr_ready(self):
+            return False
+
+        def sendall(self, data: bytes):
+            text = data.decode("utf-8")
+            out_buf.extend(data)
+            for line in text.splitlines():
+                if line.startswith('echo "__ICA_DONE_'):
+                    marker = line.split('"')[1].split(":")[0]
+                    out_buf.extend(f"ok-from-tmp\r\n{marker}:0\r\n".encode())
+
+        def close(self):
+            self.closed = True
+
+    client.invoke_shell.return_value = FakeShellChannel()
+
+    opened = await conn.shell_open(wait_s=0.3)
+    assert opened["open"] is True
+    assert "Welcome to DUT" in opened["banner"]
+
+    res = await conn.shell_exec("cd /tmp && pwd", timeout_s=2.0)
+    assert res["exit_code"] == 0
+    assert res["timed_out"] is False
+    assert "ok-from-tmp" in res["output"]
+
+    await conn.shell_close()
+    assert conn._shell is None
+
+
+@pytest.mark.asyncio
+async def test_ssh_tools_work_dir_boundary_and_cleanup(monkeypatch, tmp_path):
+    """ssh_upload/download enforce work_dir; disconnect/dead exec clean registry."""
+    from fastmcp import FastMCP
+    from fastmcp.exceptions import ToolError
+    from mcp_tools.config import AppConfig
+    from mcp_tools.tools.remote_board import register as register_rb
+    from mcp_tools.tools.remote_board.protocol import get_connection, save_connection
+
+    monkeypatch.setattr(
+        "mcp_tools.tools.remote_board.get_config",
+        lambda: AppConfig(work_dir=str(tmp_path)),
+    )
+
+    app = FastMCP("ssh-boundary-test")
+    register_rb(app)
+
+    conn = MagicMock(spec=SSHConnection)
+    conn.connection_lost = False
+    conn.is_transport_dead.return_value = False
+    conn.upload = AsyncMock(return_value=TransferResult(bytes_transferred=3, duration_ms=1.0))
+    conn.download = AsyncMock(return_value=TransferResult(bytes_transferred=4, duration_ms=1.0))
+    save_connection("ssh://10.0.0.2:22", conn)
+
+    # Traversal rejected on upload & download
+    with pytest.raises(ToolError, match="escapes work_dir"):
+        await app.call_tool(
+            "ssh_upload",
+            {"connection_id": "ssh://10.0.0.2:22", "local_path": "../secret", "remote_path": "/tmp/a"},
+        )
+    with pytest.raises(ToolError, match="escapes work_dir"):
+        await app.call_tool(
+            "ssh_download",
+            {"connection_id": "ssh://10.0.0.2:22", "remote_path": "/tmp/a", "local_path": "/outside/b"},
+        )
+
+    # Exact subpath created and passed to download
+    await app.call_tool(
+        "ssh_download",
+        {"connection_id": "ssh://10.0.0.2:22", "remote_path": "/tmp/a", "local_path": "sub/exact.bin"},
+    )
+    assert (tmp_path / "sub").is_dir()
+    conn.download.assert_awaited_once_with(
+        "/tmp/a", str((tmp_path / "sub" / "exact.bin").resolve())
+    )
+
+    # Dead transport removes zombie entry and raises ToolError
+    conn.is_transport_dead.return_value = True
+    with pytest.raises(ToolError, match="connection lost"):
+        await app.call_tool(
+            "ssh_execute", {"connection_id": "ssh://10.0.0.2:22", "command": "ls"}
+        )
+    assert get_connection("ssh://10.0.0.2:22") is None
+
+    # ssh_disconnect still removes registry even if conn.disconnect() raises
+    bad_conn = MagicMock(spec=SSHConnection)
+    bad_conn.disconnect = AsyncMock(side_effect=RuntimeError("socket reset"))
+    save_connection("ssh://10.0.0.3:22", bad_conn)
+    with pytest.raises(ToolError, match="Disconnect failed"):
+        await app.call_tool("ssh_disconnect", {"connection_id": "ssh://10.0.0.3:22"})
+    assert get_connection("ssh://10.0.0.3:22") is None

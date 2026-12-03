@@ -43,8 +43,10 @@ def test_register_tool_count():
     tools = asyncio.run(mcp.list_tools())
     names = sorted(t.name for t in tools)
     assert names == [
+        "host_status",
         "serial_connect",
         "serial_disconnect",
+        "serial_execute",
         "serial_expect_send",
         "serial_read",
         "serial_send",
@@ -55,5 +57,9 @@ def test_register_tool_count():
         "ssh_download",
         "ssh_execute",
         "ssh_relay_upload",
+        "ssh_shell_close",
+        "ssh_shell_exec",
+        "ssh_shell_open",
+        "ssh_shell_send",
         "ssh_upload",
     ]

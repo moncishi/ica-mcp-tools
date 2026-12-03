@@ -1,6 +1,6 @@
 [project]
 name = "mcp-tool-collection"
-version = "0.0.2"
+version = "0.0.8"
 description = "Python MCP tool collection: remote board control over SSH and serial"
 requires-python = ">=3.10"
 dependencies = [
@@ -11,6 +11,7 @@ dependencies = [
     "httpx>=0.27.0",
     "uvicorn",
     "psutil",
+    "websockets>=17.2,<18",
 ]
 
 [project.optional-dependencies]
@@ -45,5 +46,5 @@ markers = [
 ]
 
 [tool.ruff]
-# runtime\ 是安装器捆绑的可移动 Python（第三方代码），不参与本仓 lint
-extend-exclude = ["runtime"]
+# runtime\ 是安装器捆绑的可移动 Python（第三方代码），tmp\ 是临时调试目录，不参与本仓 lint
+extend-exclude = ["runtime", "tmp"]

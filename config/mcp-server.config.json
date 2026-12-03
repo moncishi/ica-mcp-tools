@@ -4,13 +4,31 @@
   "token": "",
   "work_dir": "D:\\ica-mcp",
   "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
-  "server_host": "172.21.53.68",
-  "server_user": "gryphon",
+  "server_host": "<build-server-ip>",
+  "server_user": "<username>",
   "serial_rx_max_mb": 1,
   "serial_default_baud": 115200,
   "tunnel_forwards": [
-    {"local_port": 19400, "target_host": "192.168.1.1", "target_port": 22},
-    {"local_port": 19200, "target_host": "192.168.1.1", "target_port": 23}
+    {
+      "local_port": 19400,
+      "target_host": "192.168.1.1",
+      "target_port": 22
+    },
+    {
+      "local_port": 19200,
+      "target_host": "192.168.1.1",
+      "target_port": 23
+    }
   ],
-  "reconnect_interval_s": 15
+  "reconnect_interval_s": 15,
+  "poe_enabled": false,
+  "poe_host": "",
+  "poe_user": "root",
+  "poe_password": "",
+  "poe_ports": [],
+  "relay_enabled": false,
+  "relay_worker_url": "",
+  "relay_token": "",
+  "relay_local_url": "http://127.0.0.1:3456/mcp",
+  "relay_local_token": ""
 }

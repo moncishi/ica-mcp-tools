@@ -68,10 +68,11 @@ async def test_recv_not_connected():
 
 
 @pytest.mark.asyncio
-async def test_serial_status_detects_free_port(monkeypatch):
-    """serial_status reports an available port as not in_use."""
+async def test_serial_status_never_opens_port(monkeypatch):
+    """serial_status enumerates OS ports and _connections without opening serial.Serial."""
     from fastmcp import FastMCP
     from mcp_tools.tools.remote_board import register as register_remote_board
+    from mcp_tools.tools.remote_board.protocol import save_connection
 
     app = FastMCP("serial-status-test")
     register_remote_board(app)
@@ -79,49 +80,127 @@ async def test_serial_status_detects_free_port(monkeypatch):
     class FakePort:
         device = "COM20"
         name = "COM20"
+        description = "USB Serial"
+        hwid = "USB VID:PID=1234:5678"
 
     monkeypatch.setattr("serial.tools.list_ports.comports", lambda: [FakePort()])
+    monkeypatch.setattr(
+        "serial.Serial",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not open port")),
+    )
 
-    class FakeSerial:
-        def __init__(self, *args, **kwargs):
-            pass
+    free = (await app.call_tool("serial_status", {"port": "COM20"})).structured_content
+    assert free["port"] == "COM20"
+    assert free["exists"] is True
+    assert free["in_use"] is False
+    assert free["connected"] is False
+    assert free["description"] == "USB Serial"
+    assert free["error"] == ""
 
-        def close(self):
-            pass
+    missing = (await app.call_tool("serial_status", {"port": "COM99"})).structured_content
+    assert missing["exists"] is False
+    assert missing["connected"] is False
 
-    monkeypatch.setattr("serial.Serial", FakeSerial)
-    result = await app.call_tool("serial_status", {"port": "COM20"})
-    payload = result.structured_content
-    assert payload["port"] == "COM20"
-    assert payload["exists"] is True
-    assert payload["in_use"] is False
-    assert payload["error"] == ""
+    fake_conn = _FakeConn()
+    fake_conn._config = ConnectionConfig(protocol="serial", host="COM20", baudrate=921600)
+    save_connection("serial://COM20", fake_conn)
+    opened = (await app.call_tool("serial_status", {"port": "COM20"})).structured_content
+    assert opened["exists"] is True
+    assert opened["in_use"] is True
+    assert opened["connected"] is True
+    assert opened["connection_id"] == "serial://COM20"
+    assert opened["baudrate"] == 921600
 
 
 @pytest.mark.asyncio
-async def test_serial_status_detects_busy_port(monkeypatch):
-    """serial_status surfaces a busy port without crashing."""
+async def test_host_status_discovers_ports_and_network(monkeypatch, tmp_path):
+    """host_status bundles serial enumeration, active connections, and IPv4 probing."""
     from fastmcp import FastMCP
+    from mcp_tools.config import AppConfig
     from mcp_tools.tools.remote_board import register as register_remote_board
+    from mcp_tools.tools.remote_board.protocol import save_connection
 
-    app = FastMCP("serial-status-busy")
-    register_remote_board(app)
+    monkeypatch.setattr(
+        "mcp_tools.tools.remote_board.get_config",
+        lambda: AppConfig(work_dir=str(tmp_path)),
+    )
 
     class FakePort:
-        device = "COM21"
-        name = "COM21"
+        device = "COM3"
+        description = "CH340"
+        hwid = "VID:1A86"
 
     monkeypatch.setattr("serial.tools.list_ports.comports", lambda: [FakePort()])
+    monkeypatch.setattr(
+        "serial.Serial",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not open port")),
+    )
+    monkeypatch.setattr(
+        "mcp_tools.tools.remote_board.get_network_info",
+        lambda target_host="": {
+            "interfaces": [{"name": "Ethernet", "ip": "192.168.1.10"}],
+            "preferred_ip": "192.168.1.10" if target_host else None,
+        },
+    )
 
-    def _fail(*args, **kwargs):
-        raise PermissionError("Access denied")
+    app = FastMCP("host-status-test")
+    register_remote_board(app)
 
-    monkeypatch.setattr("serial.Serial", _fail)
-    result = await app.call_tool("serial_status", {"port": "COM21"})
-    payload = result.structured_content
-    assert payload["exists"] is True
-    assert payload["in_use"] is True
-    assert "Access denied" in payload["error"]
+    fake_conn = _FakeConn()
+    fake_conn._config = ConnectionConfig(protocol="serial", host="COM3")
+    save_connection("serial://COM3", fake_conn)
+
+    res = (
+        await app.call_tool("host_status", {"target_host": "192.168.1.1"})
+    ).structured_content
+    assert res["work_dir"] == str(tmp_path)
+    assert res["connections"] == ["serial://COM3"]
+    assert res["serial_ports"][0]["connected"] is True
+    assert res["serial_ports"][0]["connection_id"] == "serial://COM3"
+    assert res["network"]["preferred_ip"] == "192.168.1.10"
+    assert res["poe"] == {"enabled": False}
+
+
+@pytest.mark.asyncio
+async def test_host_status_includes_poe_mapping_when_enabled(monkeypatch, tmp_path):
+    """When poe_enabled=True, host_status exposes safe PoE port <-> serial/ip map."""
+    from fastmcp import FastMCP
+    from mcp_tools.config import AppConfig
+    from mcp_tools.tools.remote_board import register as register_remote_board
+
+    monkeypatch.setattr(
+        "mcp_tools.tools.remote_board.get_config",
+        lambda: AppConfig(
+            work_dir=str(tmp_path),
+            poe_enabled=True,
+            poe_host="192.168.1.100",
+            poe_password="secret",
+            poe_ports=[{"port": 1, "serial": "COM3", "ip": "192.168.1.10"}],
+        ),
+    )
+
+    class FakePort:
+        device = "COM3"
+        description = "CH340"
+        hwid = "VID:1A86"
+
+    monkeypatch.setattr("serial.tools.list_ports.comports", lambda: [FakePort()])
+    monkeypatch.setattr(
+        "mcp_tools.tools.remote_board.get_network_info",
+        lambda target_host="": {"interfaces": [], "preferred_ip": None},
+    )
+
+    app = FastMCP("host-status-poe")
+    register_remote_board(app)
+
+    res = (await app.call_tool("host_status", {})).structured_content
+    assert res["serial_ports"][0]["poe_port"] == 1
+    assert res["serial_ports"][0]["board_ip"] == "192.168.1.10"
+    assert res["poe"] == {
+        "enabled": True,
+        "host": "192.168.1.100",
+        "ports": [{"port": 1, "serial": "COM3", "ip": "192.168.1.10"}],
+    }
 
 
 @pytest.mark.asyncio
@@ -401,3 +480,208 @@ async def test_serial_set_baud_tool(monkeypatch, tmp_path):
     with pytest.raises(Exception) as exc:
         await app.call_tool("serial_set_baud", {"baudrate": 0})
     assert "positive integer" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_serial_connect_sets_dtr_rts_before_open(monkeypatch):
+    """When dtr or rts is given, pins are set on Serial() before calling open()."""
+    events: list[str] = []
+
+    class PreOpenSerial:
+        def __init__(self, *args, **kwargs):
+            assert not args and not kwargs
+            self.is_open = False
+            self.in_waiting = 0
+            self.port = None
+            self.baudrate = None
+            self._dtr = None
+            self._rts = None
+
+        @property
+        def dtr(self):
+            return self._dtr
+
+        @dtr.setter
+        def dtr(self, val):
+            events.append(f"dtr={val}")
+            self._dtr = val
+
+        @property
+        def rts(self):
+            return self._rts
+
+        @rts.setter
+        def rts(self, val):
+            events.append(f"rts={val}")
+            self._rts = val
+
+        def open(self):
+            events.append("open")
+            self.is_open = True
+
+        def set_buffer_size(self, **kwargs):
+            pass
+
+        def close(self):
+            self.is_open = False
+
+    monkeypatch.setattr("serial.Serial", PreOpenSerial)
+    conn = SerialConnection()
+    await conn.connect(
+        ConnectionConfig(
+            protocol="serial",
+            host="COM5",
+            baudrate=115200,
+            extra={"dtr": False, "rts": False},
+        )
+    )
+    try:
+        assert events == ["dtr=False", "rts=False", "open"]
+    finally:
+        await conn.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_serial_execute_tool(monkeypatch, tmp_path):
+    """serial_execute sends command with configured line_ending and strips prompt."""
+    from fastmcp import FastMCP
+    from mcp_tools.tools.remote_board import register as register_remote_board
+
+    app = FastMCP("serial-exec-test")
+    register_remote_board(app)
+    opened = _fake_serial_env(monkeypatch, tmp_path)
+
+    await app.call_tool("serial_connect", {"port": "COM20", "line_ending": "\\r"})
+
+    from mcp_tools.tools.remote_board.protocol import get_connection
+
+    ser_conn = get_connection("serial://COM20")
+    opened[0].write = lambda data: ser_conn._rx_buffer.extend(
+        data + b"hi\r\nroot@dut:~# "
+    )
+
+    res = (await app.call_tool("serial_execute", {"command": "echo hi"})).structured_content
+    assert res["output"] == "hi"
+    assert res["timed_out"] is False
+
+
+@pytest.mark.asyncio
+async def test_serial_reconnect_grace_tolerates_brief_drop(monkeypatch):
+    """Transient disconnect within reconnect_grace_s reopens port without marking lost."""
+    import serial
+
+    class FakePort:
+        device = "COM7"
+
+    present = [True]
+    monkeypatch.setattr(
+        "serial.tools.list_ports.comports",
+        lambda: [FakePort()] if present[0] else [],
+    )
+
+    instances: list[MagicMock] = []
+
+    def _make_ser(*args, **kwargs):
+        ser = MagicMock()
+        ser.is_open = True
+        ser.port = "COM7"
+        ser.baudrate = 115200
+        ser.in_waiting = 0
+        instances.append(ser)
+        if len(instances) == 1:
+            # Fail once in reader loop when present toggles False
+            ser._fail = False
+
+            def _in_waiting():
+                if ser._fail:
+                    raise serial.SerialException("USB unplugged")
+                return 0
+
+            type(ser).in_waiting = property(lambda s: _in_waiting())
+        return ser
+
+    monkeypatch.setattr("serial.Serial", _make_ser)
+
+    conn = SerialConnection()
+    await conn.connect(
+        ConnectionConfig(
+            protocol="serial",
+            host="COM7",
+            extra={"reconnect_grace_s": 1.0},
+        )
+    )
+    try:
+        present[0] = False
+        instances[0]._fail = True
+        await asyncio.sleep(0.25)
+        assert conn.reconnecting is True
+        with pytest.raises(RuntimeError, match="reconnecting"):
+            conn.send_text("ls\n")
+
+        present[0] = True
+        await asyncio.sleep(0.35)
+        assert conn.reconnecting is False
+        assert conn.connection_lost is False
+        assert len(instances) >= 2
+    finally:
+        await conn.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_serial_read_fast_fails_when_port_locked(monkeypatch, tmp_path):
+    """serial_read bounds lock wait inside timeout_s and reports busy clearly."""
+    from fastmcp import FastMCP
+    from fastmcp.exceptions import ToolError
+    from mcp_tools.tools.remote_board import register as register_remote_board
+    from mcp_tools.tools.remote_board.protocol import get_connection
+
+    app = FastMCP("serial-busy-test")
+    register_remote_board(app)
+    opened = _fake_serial_env(monkeypatch, tmp_path)
+
+    await app.call_tool("serial_connect", {"port": "COM20"})
+    conn = get_connection("serial://COM20")
+
+    await conn._lock.acquire()
+    try:
+        with pytest.raises(ToolError, match="busy"):
+            await app.call_tool("serial_read", {"timeout_s": 0.1})
+    finally:
+        conn._lock.release()
+
+    res = await app.call_tool("serial_send", {"data": "hi\r", "timeout_s": 2.5})
+    assert "Sent 3 bytes" in _text_of(res)
+    assert opened[0].write_timeout is None
+
+
+@pytest.mark.asyncio
+async def test_serial_expect_send_cancel_stops_worker_before_unlock(monkeypatch, tmp_path):
+    """Cancelling an in-flight serial_expect_send stops the worker thread cleanly."""
+    from fastmcp import FastMCP
+    from mcp_tools.tools.remote_board import register as register_remote_board
+    from mcp_tools.tools.remote_board.protocol import get_connection
+
+    app = FastMCP("serial-cancel-test")
+    register_remote_board(app)
+    _fake_serial_env(monkeypatch, tmp_path)
+
+    await app.call_tool("serial_connect", {"port": "COM20"})
+    conn = get_connection("serial://COM20")
+
+    task = asyncio.create_task(
+        app.call_tool(
+            "serial_expect_send",
+            {"pre_pattern": "NEVER", "timeout_s": 5.0},
+        )
+    )
+    await asyncio.sleep(0.05)
+    assert conn._lock.locked()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert conn._op_cancel.is_set()
+    assert not conn._lock.locked()
+    conn._rx_buffer.extend(b"after-cancel\n")
+    out = await app.call_tool("serial_read", {"timeout_s": 0.2})
+    assert "after-cancel" in _text_of(out)

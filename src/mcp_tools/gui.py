@@ -15,13 +15,17 @@ import json
 import os
 import queue
 import re
+import signal
 import socket
 import subprocess
 import sys
 import threading
+import time
+from collections import deque
 from dataclasses import fields
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -39,6 +43,17 @@ INT_FIELDS = frozenset(
     {"port", "serial_rx_max_mb", "serial_default_baud", "reconnect_interval_s"}
 )
 
+# 开关字段：表单里用「启用/禁用」下拉框，保存为布尔
+BOOL_FIELDS = frozenset({"relay_enabled", "poe_enabled"})
+
+# 枚举选择字段：表单里用只读下拉框
+CHOICE_FIELDS: dict[str, tuple[str, ...]] = {
+    "tftp_backend": ("builtin", "tftpd32"),
+}
+
+# GUI 内部只读状态探测的身份头（避免每 2 秒轮询刷屏 stdout 与 Agent 审计）
+PROBE_CLIENT_ID = "_gui_probe"
+
 # (key, label) shown in the form, in display order.
 # plugin_scan_path 不在表单：内部实现细节（相对 dependency 解析），
 # build_config 保存时会保留 config 文件里的原值。
@@ -46,13 +61,66 @@ FORM_FIELDS: tuple[tuple[str, str], ...] = (
     ("port", "端口"),
     ("token", "鉴权 token (空=不鉴权)"),
     ("work_dir", "文件交换目录"),
+    ("tftp_backend", "TFTP 后端 (builtin/tftpd32)"),
     ("tftpd32_dir", "tftpd32 目录"),
     ("server_host", "构建服务器"),
     ("server_user", "服务器用户"),
     ("serial_rx_max_mb", "串口缓冲 MB"),
     ("serial_default_baud", "默认波特率"),
     ("reconnect_interval_s", "隧道重连间隔(s)"),
+    ("poe_enabled", "PoE 上下电 (启用/禁用)"),
+    ("poe_host", "PoE 交换机地址"),
+    ("poe_user", "PoE 用户名"),
+    ("poe_password", "PoE 密码"),
+    ("relay_enabled", "公网中转 (启用/禁用)"),
+    ("relay_worker_url", "中转 Worker 地址 (wss://…/relay)"),
+    ("relay_token", "中转接入 token"),
+    ("relay_name", "本机身份名 (多台时唯一，留空=default)"),
 )
+
+# 设置分页按功能域分组展示，控制台不再堆砌表单项
+SETTINGS_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "基础服务与 TFTP",
+        ("port", "token", "work_dir", "tftp_backend", "tftpd32_dir"),
+    ),
+    (
+        "串口与构建服务器",
+        (
+            "serial_default_baud",
+            "serial_rx_max_mb",
+            "server_host",
+            "server_user",
+            "reconnect_interval_s",
+        ),
+    ),
+    (
+        "PoE 交换机电源控制",
+        ("poe_enabled", "poe_host", "poe_user", "poe_password"),
+    ),
+    (
+        "公网中转与反向隧道",
+        ("relay_enabled", "relay_worker_url", "relay_token", "relay_name"),
+    ),
+)
+
+_FIELD_CAPTION: dict[str, str] = dict(FORM_FIELDS)
+
+
+def status_foreground(key: str, value: str) -> str:
+    """Return a muted semantic hex color for a status badge value."""
+    text = (value or "").strip()
+    if not text or text in ("—", "检测中…", "已停止", "未运行", "未连接", "无", "未启用"):
+        return "#64748b"
+    if "端口被占用" in text or text == "取不到":
+        return "#b91c1c"
+    if "未监听" in text:
+        return "#64748b"
+    if text in ("运行中", "运行", "已连接") or "监听中" in text or text.startswith("已启用"):
+        return "#15803d"
+    if key == "serial":
+        return "#0f766e"
+    return "#334155"
 
 
 # ---------------------------------------------------------------------- #
@@ -90,12 +158,38 @@ def load_config_data(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def build_poe_ports(rows: dict[int, tuple[str, str]]) -> list[dict[str, Any]]:
+    """Convert GUI per-port (serial, ip) rows into ``AppConfig.poe_ports`` entries."""
+    result: list[dict[str, Any]] = []
+    for port_no in (1, 2, 3, 4):
+        raw_serial, raw_ip = rows.get(port_no, ("", ""))
+        serial = str(raw_serial or "").strip()
+        ip = str(raw_ip or "").strip()
+        if serial or ip:
+            result.append({"port": port_no, "serial": serial, "ip": ip})
+    return result
+
+
+def discover_serial_port_names() -> list[str]:
+    """List local serial device names without opening any port."""
+    try:
+        import serial.tools.list_ports
+
+        return [
+            getattr(item, "device", str(item))
+            for item in serial.tools.list_ports.comports()
+        ]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def build_config(
     simple: dict[str, str],
     tunnel_forwards_text: str,
     base: dict[str, Any] | None = None,
+    poe_ports_rows: dict[int, tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Merge form values into a full config dict and validate it.
+    """Merge form values into a full config dict, sync relay_local_*, validate.
 
     Raises ``ValueError`` on bad integers, bad tunnel JSON or invalid
     ``AppConfig`` values.  Unknown keys from *base* are preserved.
@@ -108,6 +202,8 @@ def build_config(
                 data[key] = int(raw)
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"{key} 必须是整数: {raw!r}") from exc
+        elif key in BOOL_FIELDS:
+            data[key] = raw in ("启用", "true", "1", "yes", "on")
         else:
             data[key] = raw
 
@@ -119,9 +215,150 @@ def build_config(
         raise ValueError("tunnel_forwards 必须是 JSON 数组")
     data["tunnel_forwards"] = forwards
 
+    if poe_ports_rows is not None:
+        data["poe_ports"] = build_poe_ports(poe_ports_rows)
+
+    sync_relay_local_fields(data)
+
     known = {f.name for f in fields(AppConfig)}
     AppConfig(**{k: v for k, v in data.items() if k in known})
     return data
+
+
+def sync_relay_local_fields(data: dict[str, Any]) -> dict[str, Any]:
+    """Keep ``relay_local_url`` port and ``relay_local_token`` synced on save.
+
+    Only rewrites the port when ``relay_local_url`` targets loopback
+    (``localhost`` or ``127.0.0.1``).
+    """
+    defaults = AppConfig()
+    port = int(data.get("port", defaults.port) or defaults.port)
+    token = str(data.get("token", ""))
+    data["relay_local_token"] = token
+
+    raw_url = str(data.get("relay_local_url") or defaults.relay_local_url)
+    parsed = urlsplit(raw_url)
+    host = (parsed.hostname or "").lower()
+    if host in ("localhost", "127.0.0.1"):
+        scheme = parsed.scheme or "http"
+        path = parsed.path or "/mcp"
+        data["relay_local_url"] = urlunsplit(
+            (scheme, f"{host}:{port}", path, parsed.query, "")
+        )
+    return data
+
+
+def popen_server_kwargs() -> dict[str, Any]:
+    """Return platform-specific ``Popen`` kwargs allowing graceful shutdown."""
+    if sys.platform == "win32":
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    return {}
+
+
+def send_graceful_stop(proc: subprocess.Popen | Any) -> None:
+    """Signal the child MCP server to run its FastMCP lifespan shutdown."""
+    if sys.platform == "win32":
+        ctrl_break = getattr(signal, "CTRL_BREAK_EVENT", None)
+        if ctrl_break is not None:
+            try:
+                proc.send_signal(ctrl_break)
+                return
+            except (OSError, ValueError, AttributeError):
+                pass
+    proc.terminate()
+
+
+def discover_interaction_streams(work_dir: str | Path) -> list[tuple[str, Path]]:
+    """Discover active instance log files under ``<work_dir>/logs``.
+
+    Returns ``[(display_label, path), ...]`` with ``Agent 审计`` first when
+    present, followed by per-connection interaction logs from the newest
+    server instance.
+    """
+    logs_dir = Path(work_dir) / "logs"
+    if not logs_dir.is_dir():
+        return []
+
+    candidates = [
+        p
+        for p in logs_dir.glob("*.log")
+        if p.is_file() and "_" in p.stem
+    ]
+    if not candidates:
+        return []
+
+    # Sort newest first; identify current instance prefix by its 2-part stem
+    # prefix ``YYYYMMDD_HHMMSS_<pid>_...`` -> 3 underscore tokens.
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    newest_parts = candidates[0].stem.split("_", 3)
+    prefix = (
+        "_".join(newest_parts[:3]) + "_"
+        if len(newest_parts) >= 4
+        else ""
+    )
+
+    streams: list[tuple[str, Path]] = []
+    audit_entry: tuple[str, Path] | None = None
+    for path in candidates:
+        if prefix and not path.name.startswith(prefix):
+            continue
+        tail = path.stem[len(prefix) :] if prefix else path.stem
+        if tail == "audit":
+            audit_entry = ("Agent 审计", path)
+        else:
+            streams.append((tail, path))
+
+    streams.sort(key=lambda item: item[0])
+    if audit_entry is not None:
+        return [audit_entry, *streams]
+    return streams
+
+
+def read_log_incremental(
+    path: Path, offset: int, max_bytes: int = 65536
+) -> tuple[str, int]:
+    """Read appended UTF-8 text from *path* starting at *offset*.
+
+    If *path* was rotated/truncated (``size < offset``), resets to read the
+    tail (bounded by *max_bytes*).
+    """
+    if not path.is_file():
+        return "", 0
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return "", offset
+
+    if offset < 0 or offset > size:
+        start = max(0, size - max_bytes)
+    else:
+        start = offset
+    to_read = min(size - start, max_bytes)
+    if to_read <= 0:
+        return "", size
+
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            chunk = fh.read(to_read)
+    except OSError:
+        return "", offset
+    return chunk.decode("utf-8", errors="replace"), start + len(chunk)
+
+
+_AUDIT_CLIENT_RE = re.compile(r"\bclient=([^\s]+)")
+
+
+def read_last_client_id(work_dir: str | Path) -> str:
+    """Return the most recent ``client=<id>`` from the newest audit log."""
+    for label, path in discover_interaction_streams(work_dir):
+        if label == "Agent 审计":
+            text, _ = read_log_incremental(path, -1, max_bytes=8192)
+            for line in reversed(text.splitlines()):
+                m = _AUDIT_CLIENT_RE.search(line)
+                if m:
+                    return m.group(1)
+    return "—"
 
 
 def write_config(path: Path, data: dict[str, Any]) -> None:
@@ -178,6 +415,7 @@ def mcp_call(port: int, token: str, tool: str, arguments: dict) -> Any:
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
+        "X-Client-ID": PROBE_CLIENT_ID,
     }
     if token:
         headers["X-MCP-Token"] = token
@@ -238,6 +476,8 @@ class ControlPanel:
     POLL_MS = 100      # log drain
     STATUS_MS = 2000   # status refresh
 
+    STDOUT_STREAM = "服务日志 (stdout)"
+
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.proc: subprocess.Popen | None = None
@@ -245,26 +485,44 @@ class ControlPanel:
         self.status_queue: queue.Queue[dict] = queue.Queue()
         self.status_stop = threading.Event()
         self.entries: dict[str, tk.StringVar] = {}
+        self.status_vars: dict[str, tk.StringVar] = {}
+        self._status_labels: dict[str, ttk.Label] = {}
+        self._runtime_lock = threading.Lock()
+        self._runtime_snapshot: dict[str, Any] = {
+            "port": AppConfig().port,
+            "token": "",
+            "work_dir": AppConfig().work_dir,
+            "poe": "未启用",
+        }
+        self._stdout_history: deque[str] = deque(maxlen=2000)
+        self._streams_map: dict[str, Path] = {}
+        self._stream_offset = 0
+        self._current_stream = self.STDOUT_STREAM
 
         root.title("ica-mcp-server 控制台")
-        root.geometry("880x740")
+        root.geometry("940x720")
+        try:
+            root.minsize(780, 560)
+        except Exception:  # noqa: BLE001 - mock root in unit tests
+            pass
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._set_icon(root)
+        self._configure_style(root)
 
-        # Tab bar: Help leftmost, the console stays the working tab.
-        notebook = ttk.Notebook(root)
-        notebook.pack(fill="both", expand=True)
-        self.help_tab = ttk.Frame(notebook)
-        self.console = ttk.Frame(notebook)
-        notebook.add(self.help_tab, text="  帮助  ")
-        notebook.add(self.console, text="  控制台  ")
-        notebook.select(self.console)
+        # 控制台居左作为默认主视图；参数全部分类收进「设置」分页
+        self.notebook = ttk.Notebook(root)
+        self.notebook.pack(fill="both", expand=True, padx=6, pady=6)
+        self.console = ttk.Frame(self.notebook)
+        self.settings_tab = ttk.Frame(self.notebook)
+        self.help_tab = ttk.Frame(self.notebook)
+        self.notebook.add(self.console, text="  控制台  ")
+        self.notebook.add(self.settings_tab, text="  设置  ")
+        self.notebook.add(self.help_tab, text="  帮助  ")
+        self.notebook.select(self.console)
 
+        self._build_console()
+        self._build_settings()
         self._build_help(self.help_tab)
-        self._build_status()
-        self._build_form()
-        self._build_buttons()
-        self._build_log()
 
         self._load_form()
         self._status_thread = threading.Thread(
@@ -275,6 +533,22 @@ class ControlPanel:
         root.after(self.STATUS_MS, self._drain_status)
 
     # ---------------- UI construction ---------------- #
+
+    @staticmethod
+    def _configure_style(root: tk.Tk) -> None:
+        try:
+            style = ttk.Style(root)
+            available = set(style.theme_names())
+            for candidate in ("vista", "clam", "default"):
+                if candidate in available:
+                    style.theme_use(candidate)
+                    break
+            style.configure("TNotebook.Tab", padding=(16, 7), font=("", 10))
+            style.configure("TLabelframe", padding=(10, 6))
+            style.configure("TLabelframe.Label", font=("", 9, "bold"))
+            style.configure("StatusVal.TLabel", font=("", 9, "bold"))
+        except Exception:  # noqa: BLE001 - headless/mocked ttk
+            pass
 
     def _set_icon(self, root: tk.Tk) -> None:
         """Set window/taskbar icon: bundled logo.png (frozen) or repo logo."""
@@ -295,7 +569,7 @@ class ControlPanel:
     def _build_help(self, parent) -> None:
         """Help tab: version, release date and where things live."""
         wrap = ttk.Frame(parent)
-        wrap.pack(fill="both", expand=True, padx=16, pady=14)
+        wrap.pack(fill="both", expand=True, padx=18, pady=16)
         ttk.Label(wrap, text="ica-mcp-server 控制台", font=("", 12, "bold")).pack(
             anchor="w"
         )
@@ -308,91 +582,336 @@ class ControlPanel:
         grid.pack(anchor="w")
         for row, (key, value) in enumerate(about_info()):
             ttk.Label(grid, text=f"{key}：", foreground="#555").grid(
-                row=row, column=0, sticky="e", padx=(0, 10), pady=2
+                row=row, column=0, sticky="e", padx=(0, 10), pady=3
             )
             ttk.Label(grid, text=value).grid(
-                row=row, column=1, sticky="w", pady=2
+                row=row, column=1, sticky="w", pady=3
             )
         ttk.Label(
             wrap, text="工具接口说明见 MCP-TOOLS.md。", foreground="#555"
         ).pack(anchor="w", pady=(12, 0))
 
+    def _build_console(self) -> None:
+        self._build_status()
+        self._build_buttons()
+        self._build_log()
+
     def _build_status(self) -> None:
-        frame = ttk.LabelFrame(self.console, text="状态")
+        frame = ttk.LabelFrame(self.console, text="运行状态")
         frame.pack(fill="x", padx=8, pady=(8, 4))
-        self.status_vars: dict[str, tk.StringVar] = {}
         labels = (
             ("service", "服务"),
             ("port", "端口"),
             ("tftp", "TFTP"),
             ("tunnel", "隧道"),
             ("serial", "串口"),
+            ("poe", "PoE 开关"),
         )
-        for i, (key, caption) in enumerate(labels):
-            ttk.Label(frame, text=f"{caption}:").grid(
-                row=0, column=i * 2, sticky="e", padx=(8, 2), pady=4
+        for idx, (key, caption) in enumerate(labels):
+            row = idx // 3
+            col_base = (idx % 3) * 2
+            ttk.Label(frame, text=f"{caption}：", foreground="#475569").grid(
+                row=row, column=col_base, sticky="e", padx=(10, 2), pady=4
             )
             var = tk.StringVar(value="检测中…")
             self.status_vars[key] = var
-            ttk.Label(frame, textvariable=var, foreground="#555").grid(
-                row=0, column=i * 2 + 1, sticky="w", padx=(0, 8), pady=4
+            lbl = ttk.Label(
+                frame,
+                textvariable=var,
+                foreground=status_foreground(key, "检测中…"),
+                style="StatusVal.TLabel",
             )
-        for i in range(len(labels) * 2):
-            frame.columnconfigure(i, weight=1 if i % 2 else 0)
-
-    def _build_form(self) -> None:
-        frame = ttk.LabelFrame(self.console, text="配置 (config/mcp-server.config.json，保存后重启服务生效)")
-        frame.pack(fill="both", padx=8, pady=4)
-        for row, (key, caption) in enumerate(FORM_FIELDS):
-            ttk.Label(frame, text=caption).grid(
-                row=row // 2, column=(row % 2) * 2,
-                sticky="e", padx=(8, 4), pady=3,
-            )
-            var = tk.StringVar()
-            self.entries[key] = var
-            entry = ttk.Entry(frame, textvariable=var, width=44)
-            entry.grid(row=row // 2, column=(row % 2) * 2 + 1,
-                       sticky="we", padx=(0, 12), pady=3)
-        for col in (1, 3):
+            lbl.grid(row=row, column=col_base + 1, sticky="w", padx=(0, 12), pady=4)
+            self._status_labels[key] = lbl
+        for col in (1, 3, 5):
             frame.columnconfigure(col, weight=1)
-
-        ttk.Label(frame, text="隧道转发表 (JSON 数组)").grid(
-            row=len(FORM_FIELDS) // 2 + 1, column=0, sticky="ne",
-            padx=(8, 4), pady=3,
-        )
-        self.tunnel_text = tk.Text(frame, height=4, width=44,
-                                   font=("Consolas", 9))
-        self.tunnel_text.grid(
-            row=len(FORM_FIELDS) // 2 + 1, column=1, columnspan=3,
-            sticky="we", padx=(0, 12), pady=3,
-        )
 
     def _build_buttons(self) -> None:
         frame = ttk.Frame(self.console)
-        frame.pack(fill="x", padx=8, pady=4)
-        ttk.Button(frame, text="保存配置", command=self._save).pack(
-            side="left", padx=(0, 6)
-        )
+        frame.pack(fill="x", padx=8, pady=(2, 4))
         self.start_btn = ttk.Button(frame, text="启动服务", command=self._start)
-        self.start_btn.pack(side="left", padx=(0, 6))
-        self.stop_btn = ttk.Button(frame, text="停止服务", command=self._stop,
-                                   state="disabled")
-        self.stop_btn.pack(side="left", padx=(0, 6))
-        ttk.Button(frame, text="清空日志", command=self._clear_log).pack(
-            side="left"
+        self.start_btn.pack(side="left", padx=(0, 8))
+        self.stop_btn = ttk.Button(
+            frame, text="停止服务", command=self._stop, state="disabled"
         )
+        self.stop_btn.pack(side="left", padx=(0, 8))
+        ttk.Button(frame, text="清空日志", command=self._clear_log).pack(
+            side="left", padx=(0, 8)
+        )
+        ttk.Button(
+            frame,
+            text="参数设置…",
+            command=lambda: self.notebook.select(self.settings_tab),
+        ).pack(side="right")
 
     def _build_log(self) -> None:
-        frame = ttk.LabelFrame(self.console, text="服务日志")
-        frame.pack(fill="both", expand=True, padx=8, pady=(4, 8))
-        self.log_text = tk.Text(frame, height=16, state="disabled",
-                                font=("Consolas", 9), wrap="none")
-        scroll = ttk.Scrollbar(frame, command=self.log_text.yview)
-        self.log_text.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        self.log_text.pack(fill="both", expand=True)
+        frame = ttk.LabelFrame(self.console, text="实时日志与交互流")
+        frame.pack(fill="both", expand=True, padx=8, pady=(2, 8))
+
+        toolbar = ttk.Frame(frame)
+        toolbar.pack(fill="x", padx=4, pady=(2, 6))
+        ttk.Label(toolbar, text="日志视图:").pack(side="left", padx=(0, 6))
+        self.stream_var = tk.StringVar(value=self.STDOUT_STREAM)
+        self.stream_combo = ttk.Combobox(
+            toolbar,
+            textvariable=self.stream_var,
+            values=(self.STDOUT_STREAM,),
+            state="readonly",
+            width=32,
+        )
+        self.stream_combo.pack(side="left", padx=(0, 16))
+        self.stream_combo.bind("<<ComboboxSelected>>", self._on_stream_selected)
+
+        ttk.Label(toolbar, text="最近操作方:", foreground="#475569").pack(side="left")
+        self.client_id_var = tk.StringVar(value="—")
+        ttk.Label(
+            toolbar, textvariable=self.client_id_var, foreground="#0f766e",
+            style="StatusVal.TLabel",
+        ).pack(side="left", padx=(6, 0))
+
+        body = ttk.Frame(frame)
+        body.pack(fill="both", expand=True)
+        self.log_text = tk.Text(
+            body,
+            height=18,
+            state="disabled",
+            font=("Consolas", 9),
+            wrap="none",
+            bg="#181c22",
+            fg="#e6edf3",
+            insertbackground="#e6edf3",
+            selectbackground="#264f78",
+            relief="flat",
+            padx=8,
+            pady=6,
+        )
+        v_scroll = ttk.Scrollbar(body, orient="vertical", command=self.log_text.yview)
+        h_scroll = ttk.Scrollbar(body, orient="horizontal", command=self.log_text.xview)
+        self.log_text.configure(
+            yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set
+        )
+        self.log_text.grid(row=0, column=0, sticky="nsew")
+        v_scroll.grid(row=0, column=1, sticky="ns")
+        h_scroll.grid(row=1, column=0, sticky="ew")
+        body.rowconfigure(0, weight=1)
+        body.columnconfigure(0, weight=1)
+
+    def _build_settings(self) -> None:
+        # 底部固定保存栏，避免分类表单较长时把保存按钮顶出视口
+        footer = ttk.Frame(self.settings_tab)
+        footer.pack(side="bottom", fill="x", padx=12, pady=(6, 10))
+        ttk.Button(footer, text="保存配置", command=self._save).pack(
+            side="left", padx=(0, 8)
+        )
+        ttk.Button(footer, text="重新加载", command=self._reload_form).pack(
+            side="left", padx=(0, 12)
+        )
+        self.settings_status_var = tk.StringVar(
+            value="config/mcp-server.config.json（保存后重启服务生效）"
+        )
+        ttk.Label(
+            footer, textvariable=self.settings_status_var, foreground="#475569"
+        ).pack(side="left")
+
+        scroll_wrap = ttk.Frame(self.settings_tab)
+        scroll_wrap.pack(side="top", fill="both", expand=True, padx=8, pady=(8, 0))
+        canvas = tk.Canvas(scroll_wrap, highlightthickness=0, borderwidth=0)
+        v_scroll = ttk.Scrollbar(
+            scroll_wrap, orient="vertical", command=canvas.yview
+        )
+        inner = ttk.Frame(canvas)
+        win_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=v_scroll.set)
+
+        inner.bind(
+            "<Configure>",
+            lambda _e: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        canvas.bind(
+            "<Configure>",
+            lambda e: canvas.itemconfigure(win_id, width=e.width),
+        )
+
+        def _on_mousewheel(event) -> None:
+            if getattr(event, "num", None) == 4:
+                canvas.yview_scroll(-2, "units")
+            elif getattr(event, "num", None) == 5:
+                canvas.yview_scroll(2, "units")
+            elif getattr(event, "delta", 0):
+                canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            canvas.bind(seq, _on_mousewheel)
+            inner.bind(seq, _on_mousewheel)
+
+        canvas.pack(side="left", fill="both", expand=True)
+        v_scroll.pack(side="right", fill="y")
+
+        self.poe_port_vars: dict[int, tuple[tk.StringVar, tk.StringVar]] = {}
+        self._poe_serial_combos: list[ttk.Combobox] = []
+        self._build_settings_groups(inner)
+
+    def _build_settings_groups(self, parent: ttk.Frame) -> None:
+        port_choices = discover_serial_port_names()
+        for group_title, keys in SETTINGS_GROUPS:
+            card = ttk.LabelFrame(parent, text=group_title)
+            card.pack(fill="x", padx=6, pady=(0, 10))
+            for idx, key in enumerate(keys):
+                caption = _FIELD_CAPTION[key]
+                row = idx // 2
+                col_base = (idx % 2) * 2
+                ttk.Label(card, text=caption).grid(
+                    row=row, column=col_base, sticky="e", padx=(8, 6), pady=4
+                )
+                var = tk.StringVar()
+                self.entries[key] = var
+                if key in BOOL_FIELDS:
+                    widget: tk.Widget = ttk.Combobox(
+                        card,
+                        textvariable=var,
+                        values=("启用", "禁用"),
+                        state="readonly",
+                        width=32,
+                    )
+                elif key in CHOICE_FIELDS:
+                    widget = ttk.Combobox(
+                        card,
+                        textvariable=var,
+                        values=CHOICE_FIELDS[key],
+                        state="readonly",
+                        width=32,
+                    )
+                else:
+                    widget = ttk.Entry(card, textvariable=var, width=34)
+                widget.grid(
+                    row=row, column=col_base + 1, sticky="we", padx=(0, 12), pady=4
+                )
+            for col in (1, 3):
+                card.columnconfigure(col, weight=1)
+
+            extra_row = (len(keys) + 1) // 2
+            if group_title == "PoE 交换机电源控制":
+                self._build_poe_map_grid(card, extra_row, port_choices)
+            elif group_title == "公网中转与反向隧道":
+                ttk.Label(card, text="隧道转发表 (JSON)").grid(
+                    row=extra_row, column=0, sticky="ne", padx=(8, 6), pady=4
+                )
+                self.tunnel_text = tk.Text(
+                    card, height=4, width=44, font=("Consolas", 9)
+                )
+                self.tunnel_text.grid(
+                    row=extra_row,
+                    column=1,
+                    columnspan=3,
+                    sticky="we",
+                    padx=(0, 12),
+                    pady=(4, 6),
+                )
+
+    def _build_poe_map_grid(
+        self, parent: ttk.LabelFrame, grid_row: int, port_choices: list[str]
+    ) -> None:
+        header = ttk.Frame(parent)
+        header.grid(
+            row=grid_row, column=0, columnspan=4, sticky="we", padx=8, pady=(6, 2)
+        )
+        ttk.Label(
+            header,
+            text="PoE 端口 ↔ 板卡串口 / IP 映射（仅 1-4 口可控制上下电，5-6 为上联口）",
+            foreground="#475569",
+        ).pack(side="left")
+        ttk.Button(
+            header, text="刷新串口", command=self._refresh_poe_serial_choices
+        ).pack(side="right")
+
+        poe_grid = ttk.Frame(parent)
+        poe_grid.grid(
+            row=grid_row + 1, column=0, columnspan=4, sticky="we", padx=8, pady=(0, 6)
+        )
+        for idx, port_no in enumerate((1, 2, 3, 4)):
+            sub_row = idx // 2
+            sub_col = idx % 2
+            cell = ttk.Frame(poe_grid)
+            cell.grid(row=sub_row, column=sub_col, sticky="we", padx=4, pady=3)
+            ttk.Label(cell, text=f"口 {port_no}  串口:").pack(
+                side="left", padx=(0, 4)
+            )
+            s_var = tk.StringVar()
+            combo = ttk.Combobox(
+                cell,
+                textvariable=s_var,
+                values=port_choices,
+                width=12,
+                postcommand=self._refresh_poe_serial_choices,
+            )
+            combo.pack(side="left", padx=(0, 8))
+            self._poe_serial_combos.append(combo)
+            ttk.Label(cell, text="IP:").pack(side="left", padx=(0, 4))
+            ip_var = tk.StringVar()
+            ttk.Entry(cell, textvariable=ip_var, width=18).pack(
+                side="left", fill="x", expand=True
+            )
+            self.poe_port_vars[port_no] = (s_var, ip_var)
+        for col in (0, 1):
+            poe_grid.columnconfigure(col, weight=1)
+
+    def _refresh_poe_serial_choices(self) -> None:
+        choices = discover_serial_port_names()
+        for combo in self._poe_serial_combos:
+            combo.configure(values=choices)
+
+    def _reload_form(self) -> None:
+        self._load_form()
+        if hasattr(self, "settings_status_var"):
+            self.settings_status_var.set("已从配置文件重新加载")
 
     # ---------------- config form ---------------- #
+
+    def _sync_runtime_snapshot(self) -> None:
+        """Copy Tk StringVars into plain thread-safe Python attributes."""
+        if not hasattr(self, "_runtime_lock"):
+            return
+        entries = getattr(self, "entries", {})
+        port = self._current_port() if entries else None
+        token = entries["token"].get() if "token" in entries else ""
+        work_dir = (
+            entries["work_dir"].get().strip()
+            if "work_dir" in entries
+            else AppConfig().work_dir
+        )
+        poe_raw = entries["poe_enabled"].get() if "poe_enabled" in entries else "禁用"
+        if poe_raw == "启用":
+            mapped = sum(
+                1
+                for s_var, ip_var in getattr(self, "poe_port_vars", {}).values()
+                if s_var.get().strip() or ip_var.get().strip()
+            )
+            poe_summary = f"已启用 ({mapped}口)"
+        else:
+            poe_summary = "未启用"
+        with self._runtime_lock:
+            self._runtime_snapshot = {
+                "port": port,
+                "token": token,
+                "work_dir": work_dir or AppConfig().work_dir,
+                "poe": poe_summary,
+            }
+
+    def _get_runtime_snapshot(self) -> tuple[int | None, str, str]:
+        if not hasattr(self, "_runtime_lock"):
+            return self._current_port(), "", AppConfig().work_dir
+        with self._runtime_lock:
+            return (
+                self._runtime_snapshot.get("port"),
+                self._runtime_snapshot.get("token", ""),
+                self._runtime_snapshot.get("work_dir", AppConfig().work_dir),
+            )
+
+    def _get_poe_snapshot(self) -> str:
+        if not hasattr(self, "_runtime_lock"):
+            return "未启用"
+        with self._runtime_lock:
+            return str(self._runtime_snapshot.get("poe", "未启用"))
 
     def _load_form(self) -> None:
         try:
@@ -403,16 +922,37 @@ class ControlPanel:
         defaults = AppConfig()
         for key, _ in FORM_FIELDS:
             value = data.get(key, getattr(defaults, key, ""))
-            self.entries[key].set(str(value))
+            if key in BOOL_FIELDS:
+                self.entries[key].set("启用" if value else "禁用")
+            else:
+                self.entries[key].set(str(value))
         self.tunnel_text.delete("1.0", "end")
         self.tunnel_text.insert(
             "1.0", json.dumps(data.get("tunnel_forwards", []), ensure_ascii=False, indent=2)
         )
+        by_port = {
+            item.get("port"): item
+            for item in (data.get("poe_ports") or [])
+            if isinstance(item, dict)
+        }
+        for port_no, (s_var, ip_var) in self.poe_port_vars.items():
+            entry = by_port.get(port_no, {})
+            s_var.set(str(entry.get("serial", "")))
+            ip_var.set(str(entry.get("ip", "")))
+        self._refresh_poe_serial_choices()
+        self._sync_runtime_snapshot()
 
     def _collect(self) -> dict[str, Any]:
         simple = {k: v.get() for k, v in self.entries.items()}
+        poe_rows = {
+            port_no: (s_var.get(), ip_var.get())
+            for port_no, (s_var, ip_var) in self.poe_port_vars.items()
+        }
         return build_config(
-            simple, self.tunnel_text.get("1.0", "end"), load_config_data(config_file())
+            simple,
+            self.tunnel_text.get("1.0", "end"),
+            load_config_data(config_file()),
+            poe_ports_rows=poe_rows,
         )
 
     def _save(self) -> bool:
@@ -422,7 +962,11 @@ class ControlPanel:
         except (ValueError, OSError) as exc:
             messagebox.showerror("配置无效", str(exc))
             return False
+        self._sync_runtime_snapshot()
         self._append_log("[GUI] 配置已保存: %s\n" % config_file())
+        if hasattr(self, "settings_status_var"):
+            suffix = "（服务运行中，重启服务后生效）" if self._alive() else "（已保存）"
+            self.settings_status_var.set(f"保存成功 {time.strftime('%H:%M:%S')} {suffix}")
         return True
 
     # ---------------- start / stop ---------------- #
@@ -430,6 +974,16 @@ class ControlPanel:
     def _start(self) -> None:
         if self._alive():
             messagebox.showinfo("提示", "服务已在运行")
+            return
+        # 单实例约定：一台电脑只运行一个服务。端口已有监听（其他进程里
+        # 的服务实例）时不重复启动，避免两个实例抢同一串口/端口。
+        cfg_port = self._current_port()
+        if cfg_port and probe_port(cfg_port):
+            messagebox.showwarning(
+                "端口被占用",
+                f"端口 {cfg_port} 已有服务在监听——服务可能已在其他进程运行。"
+                "单实例约定：一台电脑只运行一个服务，请先停止旧实例。",
+            )
             return
         if not self._save():
             return
@@ -446,17 +1000,20 @@ class ControlPanel:
                 stdin=subprocess.DEVNULL,
                 encoding="utf-8",
                 errors="replace",
+                **popen_server_kwargs(),
             )
         except OSError as exc:
             messagebox.showerror("启动失败", str(exc))
             return
 
+        proc = self.proc
+
         def _pump() -> None:
-            assert self.proc is not None and self.proc.stdout is not None
-            for line in self.proc.stdout:
+            assert proc is not None and proc.stdout is not None
+            for line in proc.stdout:
                 self.log_queue.put(line)
-            self.proc.stdout.close()
-            self.log_queue.put(f"[GUI] 服务进程退出 (code={self.proc.returncode})\n")
+            proc.stdout.close()
+            self.log_queue.put(f"[GUI] 服务进程退出 (code={proc.returncode})\n")
 
         threading.Thread(target=_pump, daemon=True).start()
         self._append_log(
@@ -469,7 +1026,7 @@ class ControlPanel:
         proc = self.proc
         if proc is None or proc.poll() is not None:
             return
-        proc.terminate()
+        send_graceful_stop(proc)
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -488,29 +1045,35 @@ class ControlPanel:
     # ---------------- status ---------------- #
 
     def _status_loop(self) -> None:
-        """Background probe loop: posts a status dict every STATUS_MS."""
+        """Background probe loop: uses plain snapshots (no Tk StringVar reads)."""
         while not self.status_stop.wait(self.STATUS_MS / 1000):
             listening = False
             service = "已停止"
             if self._alive():
                 service = "运行中"
-            cfg_port = self._current_port()
+            cfg_port, token, work_dir = self._get_runtime_snapshot()
             if cfg_port and (listening := probe_port(cfg_port)):
                 service = "运行中" if self._alive() else "端口被占用?"
 
             tftp = tunnel = "—"
             if listening and httpx is not None:
-                token = self.entries["token"].get()
                 tftp = self._probe_status(cfg_port, token, "tftp_control")
                 tunnel = self._probe_status(cfg_port, token, "tunnel_control")
             ports = list_serial_ports()
+            streams = discover_interaction_streams(work_dir)
+            last_client = read_last_client_id(work_dir)
             self.status_queue.put({
-                "service": service,
-                "port": f"{cfg_port} {'监听中' if listening else '未监听'}"
-                        if cfg_port else "—",
-                "tftp": tftp,
-                "tunnel": tunnel,
-                "serial": ", ".join(ports) if ports else "无",
+                "status": {
+                    "service": service,
+                    "port": f"{cfg_port} {'监听中' if listening else '未监听'}"
+                            if cfg_port else "—",
+                    "tftp": tftp,
+                    "tunnel": tunnel,
+                    "serial": ", ".join(ports) if ports else "无",
+                    "poe": self._get_poe_snapshot(),
+                },
+                "streams": streams,
+                "last_client": last_client,
             })
 
     def _current_port(self) -> int | None:
@@ -533,11 +1096,31 @@ class ControlPanel:
         return "已连接" if result.get("transport_active") else "未连接"
 
     def _drain_status(self) -> None:
+        self._sync_runtime_snapshot()
         try:
             while True:
-                state = self.status_queue.get_nowait()
-                for key, value in state.items():
-                    self.status_vars[key].set(value)
+                payload = self.status_queue.get_nowait()
+                if "status" in payload:
+                    for key, value in payload["status"].items():
+                        if key in self.status_vars:
+                            self.status_vars[key].set(value)
+                        lbl = getattr(self, "_status_labels", {}).get(key)
+                        if lbl is not None:
+                            lbl.configure(foreground=status_foreground(key, value))
+                else:
+                    for key, value in payload.items():
+                        if key in self.status_vars:
+                            self.status_vars[key].set(value)
+                        lbl = getattr(self, "_status_labels", {}).get(key)
+                        if lbl is not None:
+                            lbl.configure(foreground=status_foreground(key, value))
+                if "streams" in payload:
+                    streams: list[tuple[str, Path]] = payload["streams"]
+                    self._streams_map = dict(streams)
+                    choices = [self.STDOUT_STREAM, *[name for name, _ in streams]]
+                    self.stream_combo.configure(values=tuple(choices))
+                if "last_client" in payload:
+                    self.client_id_var.set(payload["last_client"])
         except queue.Empty:
             pass
         if self._alive():
@@ -548,22 +1131,62 @@ class ControlPanel:
             self.stop_btn.configure(state="disabled")
         self.root.after(self.STATUS_MS, self._drain_status)
 
-    # ---------------- log ---------------- #
+    # ---------------- log & stream viewer ---------------- #
+
+    def _on_stream_selected(self, _event=None) -> None:
+        selected = self.stream_var.get()
+        if selected == self._current_stream:
+            return
+        self._current_stream = selected
+        self._stream_offset = 0
+        self._set_log_content("")
+        if selected == self.STDOUT_STREAM:
+            if self._stdout_history:
+                self._insert_log_text("".join(self._stdout_history))
+        else:
+            self._poll_active_stream()
+
+    def _poll_active_stream(self) -> bool:
+        if self._current_stream == self.STDOUT_STREAM:
+            return False
+        path = self._streams_map.get(self._current_stream)
+        if path is None:
+            return False
+        text, new_off = read_log_incremental(path, self._stream_offset)
+        self._stream_offset = new_off
+        if text:
+            self._insert_log_text(text)
+            return True
+        return False
 
     def _drain_log(self) -> None:
         got = False
         try:
             while True:
-                self._append_log(self.log_queue.get_nowait())
-                got = True
+                line = self.log_queue.get_nowait()
+                clean = ANSI_RE.sub("", line)
+                if hasattr(self, "_stdout_history"):
+                    self._stdout_history.append(clean)
+                if getattr(self, "_current_stream", self.STDOUT_STREAM) == self.STDOUT_STREAM:
+                    self._insert_log_text(clean)
+                    got = True
         except queue.Empty:
             pass
+        if getattr(self, "_current_stream", self.STDOUT_STREAM) != self.STDOUT_STREAM:
+            if self._poll_active_stream():
+                got = True
         if got:
             self.log_text.see("end")
         self.root.after(self.POLL_MS, self._drain_log)
 
-    def _append_log(self, line: str) -> None:
-        line = ANSI_RE.sub("", line)
+    def _set_log_content(self, text: str) -> None:
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        if text:
+            self.log_text.insert("1.0", text)
+        self.log_text.configure(state="disabled")
+
+    def _insert_log_text(self, line: str) -> None:
         self.log_text.configure(state="normal")
         self.log_text.insert("end", line)
         line_count = int(self.log_text.index("end-1c").split(".")[0])
@@ -571,7 +1194,18 @@ class ControlPanel:
             self.log_text.delete("1.0", f"{line_count - 4000}.0")
         self.log_text.configure(state="disabled")
 
+    def _append_log(self, line: str) -> None:
+        clean = ANSI_RE.sub("", line)
+        if hasattr(self, "_stdout_history"):
+            self._stdout_history.append(clean)
+        if getattr(self, "_current_stream", self.STDOUT_STREAM) == self.STDOUT_STREAM:
+            self._insert_log_text(clean)
+
     def _clear_log(self) -> None:
+        if hasattr(self, "_stdout_history") and getattr(
+            self, "_current_stream", self.STDOUT_STREAM
+        ) == self.STDOUT_STREAM:
+            self._stdout_history.clear()
         self.log_text.configure(state="normal")
         self.log_text.delete("1.0", "end")
         self.log_text.configure(state="disabled")

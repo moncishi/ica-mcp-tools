@@ -4,10 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import os
-
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Literal
+
+
+def expand_escapes(s: str) -> str:
+    """Decode ``\\xNN`` escape sequences into control characters."""
+    return re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), s)
+
+
+def normalize_newlines(text: str) -> str:
+    """Collapse ``\\r\\n`` and lone ``\\r`` into ``\\n``."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 # ---------- shared data types ----------
@@ -24,6 +34,9 @@ class ConnectionConfig:
     timeout: float = 30.0
     prompt_pattern: str = r".*[#$>]\s*$"
     capture_file: str = ""  # serial only: append raw RX to this file
+    # serial only: terminator appended to commands by ``execute()``.
+    # ``"\n"`` (LF) is the default; CR-only consoles (U-Boot) need ``"\r"``.
+    line_ending: str = "\n"
     extra: dict = field(default_factory=dict)
 
 
@@ -163,6 +176,18 @@ def find_connection(
     raise ConnectionNotFound(
         f"connection_id {ref!r} is ambiguous", [cid for cid, _ in hits]
     )
+
+
+def list_connections(protocol: str | None = None) -> list[str]:
+    """Return active non-lost connection IDs, optionally filtered by *protocol*."""
+    for cid, conn in list(_connections.items()):
+        if getattr(conn, "connection_lost", False):
+            remove_connection(cid)
+    return [
+        cid
+        for cid in _connections
+        if protocol is None or _cid_host(cid)[0] == protocol
+    ]
 
 
 def get_connection(cid: str) -> ProtocolConnection | None:

@@ -103,14 +103,69 @@ class TestNewFields:
         assert cfg.token == ""
         assert cfg.work_dir == r"D:\ica-mcp"
         assert "tftpd" in cfg.tftpd32_dir
-        assert cfg.server_host == "172.21.53.68"
-        assert cfg.server_user == "gryphon"
+        assert cfg.tftp_backend == "tftpd32"
+        assert cfg.tftp_port == 69
+        assert cfg.poe_enabled is False
+        assert cfg.poe_host == ""
+        assert cfg.poe_user == "root"
+        assert cfg.poe_password == ""
+        assert cfg.poe_ports == []
+        assert cfg.server_host == ""
+
+    def test_poe_ports_validation(self):
+        cfg = AppConfig(
+            poe_enabled=True,
+            poe_host="192.168.1.100",
+            poe_ports=[
+                {"port": 1, "serial": "COM3", "ip": "192.168.1.10"},
+                {"port": 4, "serial": "COM6", "ip": "192.168.1.13"},
+            ],
+        )
+        assert len(cfg.poe_ports) == 2
+        with pytest.raises(ValueError, match="poe_ports"):
+            AppConfig(poe_ports=[{"port": 5, "serial": "COM3", "ip": "192.168.1.10"}])
+        with pytest.raises(ValueError, match="Duplicate port"):
+            AppConfig(
+                poe_ports=[
+                    {"port": 1, "serial": "COM3", "ip": "192.168.1.10"},
+                    {"port": 1, "serial": "COM4", "ip": "192.168.1.11"},
+                ]
+            )
+        assert cfg.server_port == 22
+        assert cfg.server_user == ""
+        assert cfg.server_key_path == ""
         assert cfg.serial_rx_max_mb == 1
         assert cfg.serial_default_baud == 115200
+
+    def test_tftp_backend_and_port_validation(self):
+        cfg = AppConfig(tftp_backend="builtin", tftp_port=10069)
+        assert cfg.tftp_backend == "builtin"
+        assert cfg.tftp_port == 10069
+        assert AppConfig(tftp_port=0).tftp_port == 0
+        with pytest.raises(ValueError, match="tftp_backend"):
+            AppConfig(tftp_backend="invalid")
+        with pytest.raises(ValueError, match="tftp_port"):
+            AppConfig(tftp_port=-1)
+        with pytest.raises(ValueError, match="tftp_port"):
+            AppConfig(tftp_port=70000)
+
+    def test_invalid_server_port(self):
+        with pytest.raises(ValueError, match="server_port"):
+            AppConfig(server_port=0)
+        with pytest.raises(ValueError, match="server_port"):
+            AppConfig(server_port=70000)
 
     def test_invalid_rx_max(self):
         with pytest.raises(ValueError, match="serial_rx_max_mb"):
             AppConfig(serial_rx_max_mb=0)
+
+    def test_relay_name_strict_x_testpc_rules(self):
+        assert AppConfig(relay_name="pc-01_A").relay_name == "pc-01_A"
+        assert AppConfig(relay_name="a" * 64).relay_name == "a" * 64
+        with pytest.raises(ValueError, match="relay_name"):
+            AppConfig(relay_name="bad/name")
+        with pytest.raises(ValueError, match="relay_name"):
+            AppConfig(relay_name="a" * 65)
 
 
 class TestResolveInWorkDir:

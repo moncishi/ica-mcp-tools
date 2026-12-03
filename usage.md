@@ -13,28 +13,7 @@
 
 ### 1.2 配置
 
-编辑 `config/mcp-server.config.json`：
-
-```json
-{
-  "port": 3456,
-  "plugin_scan_path": "./extensions/",
-  "token": "",
-  "work_dir": "D:\\ica-mcp",
-  "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
-  "server_host": "<build-server-ip>",
-  "server_user": "<username>",
-  "serial_rx_max_mb": 1,
-  "serial_default_baud": 115200,
-  "tunnel_forwards": [
-    {"local_port": 19400, "target_host": "192.168.1.1", "target_port": 22},
-    {"local_port": 19200, "target_host": "192.168.1.1", "target_port": 23}
-  ],
-  "reconnect_interval_s": 15
-}
-```
-
-`token` 非空时，所有 HTTP 请求必须携带请求头 `X-MCP-Token: <token>`，否则返回 401。
+本地配置文件位于 `config/mcp-server.config.json`（demo 示例见 [docs/README.md 的「配置」](docs/README.md#配置)，全字段说明见 [§3 配置参考](#3-配置参考)）。`token` 非空时，所有 HTTP 请求必须携带请求头 `X-MCP-Token: <token>`，否则返回 401。
 
 ### 1.3 启动服务器
 
@@ -44,37 +23,23 @@
 
 服务器默认监听 `0.0.0.0:3456`，使用 streamable-http 传输。
 
-### 1.4 在 Claude Code 中注册
+**单实例约定**：一台电脑只运行一个服务实例（否则两个实例会抢同一串口/端口）。重复启动会被拒绝：
+- `python -m mcp_tools.server`：第二个实例启动时立即报「端口已被占用」退出
+- GUI 点「启动服务」：端口已有服务监听时弹窗提示，不重复启动
 
-在 `~/.claude/settings.json` 或项目的 `.claude/settings.json` 中添加：
+### 1.4 在 MCP 客户端中注册
 
-```json
-{
-  "mcpServers": {
-    "personal-tools": {
-      "type": "url",
-      "url": "http://192.168.1.10:3456/mcp"
-    }
-  }
-}
-```
+客户端 URL 为 `http://<服务端地址>:<port>/mcp`，`token` 非空时需带 `X-MCP-Token` 头。Claude Code、通用 `mcpServers`、Devin CLI 的完整配置样例，以及公网中继接入，见 [MCP-TOOLS.md 的「服务端与客户端配置」](MCP-TOOLS.md#服务端与客户端配置)。
 
 ---
 
 ## 2. 远程板卡工具（Remote Board）
 
-通过 SSH 或串口连接远程设备，执行命令和传输文件。
+通过 SSH 或串口连接远程设备，执行命令和传输文件。完整工具总览见 [docs/README.md 的「MCP 工具」](docs/README.md#mcp-工具)，各工具全部参数与返回值见 [MCP-TOOLS.md](MCP-TOOLS.md)。
 
-### 2.1 SSH 工具
+### 2.1 SSH 用法示例
 
-| 工具名 | 功能 |
-|--------|------|
-| `ssh_connect` | 建立 SSH 连接并返回 `connection_id` |
-| `ssh_disconnect` | 关闭 SSH 连接 |
-| `ssh_execute` | 在已连接设备上执行命令 |
-| `ssh_upload` | 通过 SFTP 上传文件，不可用时回退到传统 SCP |
-| `ssh_download` | 通过 SFTP 下载文件，不可用时回退到传统 SCP |
-| `ssh_relay_upload` | Windows 从 Ubuntu 拉取文件后转发到开发板 |
+完整工具列表与参数见 [MCP-TOOLS.md「SSH 工具组」](MCP-TOOLS.md#ssh-工具组remote_board)。常用调用顺序：
 
 ```
 # 连接设备
@@ -92,19 +57,9 @@ ssh_download(connection_id="ssh://192.168.1.20:22", remote_path="/etc/hostname",
 ssh_disconnect(connection_id="ssh://192.168.1.20:22")
 ```
 
-### 2.2 串口工具
+### 2.2 串口用法示例
 
-| 工具名 | 功能 |
-|--------|------|
-| `serial_status` | 查询串口状态（是否存在、是否被占用），用于刷机前检查 |
-| `serial_connect` | 打开串口并返回 `connection_id`；可带 `capture_file` 让全程原始输出落盘（路径必须在 `work_dir` 内） |
-| `serial_disconnect` | 关闭串口并结束后台线程 |
-| `serial_expect_send` | **等提示符 → 发命令 → 等响应标志**，一次调用完成一轮 U-Boot 交互；post 匹配只认发送后的新数据 |
-| `serial_send` | 向串口写入文本（支持 `\xNN` 转义），不等待响应 |
-| `serial_read` | 取走并清空累计收到的数据（读线程全程在采集） |
-| `serial_set_baud` | 就地改波特率，不必断开重连（`capture_file` 时间线零断档） |
-
-串口连接后即启动读线程（数据持续进内存缓冲并镜像到 `capture_file`）、掉线监控线程（每秒探测端口，拔线即报错）。`connection_id` 写法宽松：完整 ID、端口名（`COM3`）或省略（只有一个串口会话时）。
+完整工具列表与参数见 [MCP-TOOLS.md「Serial 工具组」](MCP-TOOLS.md#serial-工具组remote_board)。串口连接后即启动读线程（数据持续进内存缓冲并镜像到 `capture_file`）、掉线监控线程（每秒探测端口，拔线即报错）。`connection_id` 写法宽松：完整 ID、端口名（`COM3`）或省略（只有一个串口会话时）。
 
 ```
 # 刷机前检查串口是否空闲
@@ -141,41 +96,15 @@ serial_disconnect(connection_id="COM3")
 
 `post_pattern` 默认**只在发送之后到达的数据中匹配**：发送前的残留缓冲被丢弃（`ignored_stale_bytes`）、命令回显行被吸收（`ignored_echo_bytes`），因此 `post_matched: true` 一定表示设备在命令之后产生了该标志，不会被上一步残留或回显（如 `=> run upgrade_all`）误命中；`matched_after_send: true` 是对应的判定字段。需要旧行为时传 `legacy_match=true`。
 
-### 2.3 文件与 TFTP 工具（`extensions/sc_board` 插件）
+### 2.3 `sc_board` 插件工具
 
-| 工具名 | 功能 |
-|--------|------|
-| `file_pull` | 从构建服务器 scp 拉取编译产物到 `work_dir`（即 TFTP 根），返回 `size`/`sha256`/`local_path` |
-| `tftp_control` | `start`/`stop`/`status` 控制 TFTPD32，默认服务 `work_dir` |
-| `tunnel_control` | `start`/`stop`/`status` 管理 SSH 反向隧道：把 DUT 端口映射为 build server 上的 `127.0.0.1:<local_port>`；`start` 需要 `password`（仅内存，不落盘），看门狗每 `reconnect_interval_s` 秒检测掉线自动重连 |
-| `file_get` | 读取 `work_dir` 下文件（如串口日志）并以 base64 回传 |
-
-三个工具的路径参数都必须落在 `work_dir` 内，`..` 穿越与外部绝对路径会被拒绝。`file_pull` 的 `password` 仅本次调用使用，不落盘。
+`tftp_control`、`poe_control`、`tunnel_control`、`file_pull`、`file_get` 的功能与参数详见 [docs/README.md](docs/README.md#文件tftp-与电源控制extensionssc_board-插件) 与 [MCP-TOOLS.md「sc_board 插件工具组」](MCP-TOOLS.md#sc_board-插件工具组)。文件类路径参数都必须落在 `work_dir` 内，`..` 穿越与外部绝对路径会被拒绝；`file_pull` 的 `password` 仅本次调用使用，不落盘。
 
 ---
 
 ## 3. 配置参考
 
-`config/mcp-server.config.json`：
-
-```json
-{
-  "port": 3456,
-  "plugin_scan_path": "./extensions/",
-  "token": "",
-  "work_dir": "D:\\ica-mcp",
-  "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
-  "server_host": "<build-server-ip>",
-  "server_user": "<username>",
-  "serial_rx_max_mb": 1,
-  "serial_default_baud": 115200,
-  "tunnel_forwards": [
-    {"local_port": 19400, "target_host": "192.168.1.1", "target_port": 22},
-    {"local_port": 19200, "target_host": "192.168.1.1", "target_port": 23}
-  ],
-  "reconnect_interval_s": 15
-}
-```
+配置文件路径 `config/mcp-server.config.json`（JSON 示例见 [docs/README.md 的「配置」](docs/README.md#配置)）：
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
@@ -183,19 +112,47 @@ serial_disconnect(connection_id="COM3")
 | `plugin_scan_path` | string | `"./extensions/"` | 插件扫描目录 |
 | `token` | string | `""` | HTTP 鉴权令牌；空 = 不鉴权，请求头用 `X-MCP-Token` |
 | `work_dir` | string | `D:\ica-mcp` | 唯一交换目录：固件、串口日志，也是 TFTP 根目录 |
-| `tftpd32_dir` | string | `D:\004.software\tftpd客户服务端` | `tftpd32.exe` 与 `Tftpd32.ini` 所在目录 |
-| `server_host` | string | `<build-server-ip>` | `file_pull` 的 scp 源主机 |
-| `server_user` | string | `<username>` | `file_pull` 的 scp 用户名 |
+| `tftp_backend` | string | `"tftpd32"` | TFTP 后端开关：`"builtin"`（纯 Python 内置）或 `"tftpd32"`（外置） |
+| `tftp_port` | int | 69 | 内置 TFTP UDP 监听端口（`0` 为系统随机端口） |
+| `tftpd32_dir` | string | `D:\004.software\tftpd客户服务端` | `tftpd32.exe` 与 `Tftpd32.ini` 所在目录（`tftp_backend="tftpd32"` 时使用） |
+| `server_host` | string | `<build-server-ip>` | `file_pull` / `tunnel` / `ssh_relay_upload` 默认构建服务器主机 |
+| `server_port` | int | 22 | 构建服务器 SSH 端口 |
+| `server_user` | string | `<username>` | `file_pull` / `tunnel` 默认用户名 |
+| `server_key_path` | string | `""` | 可选：构建服务器 SSH 私钥路径（空 = 密码认证） |
 | `serial_rx_max_mb` | int | 1 | 串口接收缓冲上限（MB，超限丢最老字节） |
 | `serial_default_baud` | int | 115200 | `serial_connect` 未指定波特率时使用 |
 | `tunnel_forwards` | array | `[]` | 反向隧道转发表：每项 `{"local_port", "target_host", "target_port"}`，服务器上 `127.0.0.1:<local_port>` → DUT `<target_host>:<target_port>` |
 | `reconnect_interval_s` | int | 15 | 隧道看门狗检测间隔（秒） |
+| `poe_enabled` | bool | false | 是否启用 TP-LINK PoE 交换机上下电控制 |
+| `poe_host` | string | `""` | PoE 交换机管理 IP |
+| `poe_user` | string | `"root"` | PoE 交换机登录用户名 |
+| `poe_password` | string | `""` | PoE 交换机登录密码（本地填写；服务端自动执行 `securityEncode` 混淆） |
+| `poe_ports` | array | `[]` | 1–4 口与板卡串口/IP 映射：`[{"port": 1, "serial": "COM3", "ip": "192.168.1.10"}]` |
+| `relay_enabled` | bool | false | 是否后台运行公网中转客户端（`server.py` 启动时自动连接） |
+| `relay_worker_url` | string | `""` | Worker 的 `/relay` WebSocket 地址（如 `wss://relay.monci.top/relay`） |
+| `relay_token` | string | `""` | Test PC 接入 Worker 的 token（与 Worker 的 `RELAY_TOKEN` 一致） |
+| `relay_name` | string | `""` | 本机身份名（仅 `A-Za-z0-9_-`，空 = `default`）；多台 Test PC 时每台唯一 |
+| `relay_local_url` | string | `http://127.0.0.1:3456/mcp` | 被中转的本地 FastMCP 地址 |
+| `relay_local_token` | string | `""` | 本地服务 `X-MCP-Token`（`token` 为空时无需设置） |
 
 配置文件不存在时全部使用代码内默认值。
 
 ---
 
-## 4. 测试
+## 4. 公网中转（跨网访问）
+
+Remote PC 与 Test PC 不在同一局域网、双方都没有公网 IPv4 时，通过 Cloudflare Worker 中转访问 MCP 服务。Test PC 主动出站连 Worker 的 WebSocket，因此无需端口映射；Worker 不感知 MCP 协议，工具列表由 Test PC 本地服务决定。
+
+配置字段、Test PC 接入、Remote PC 客户端写法、三把 token 的分工与 401/503 定位，全部见 [MCP-TOOLS.md 的「服务端与客户端配置」](MCP-TOOLS.md#服务端与客户端配置)。常用命令：
+
+```powershell
+# Test PC 侧：relay_enabled=true 时 server 启动会自动后台连接；也可独立运行
+.\winvenv\Scripts\python -m mcp_tools.relay_client
+```
+
+日志出现 `connected: <worker_url>` 即接入成功，断线自动指数退避重连（1s→60s）。架构原理见 [docs/architecture.md](docs/architecture.md) 的公网中转节。
+
+## 5. 测试
 
 ```powershell
 # 运行所有测试
@@ -207,9 +164,9 @@ serial_disconnect(connection_id="COM3")
 
 ---
 
-## 5. 故障排除
+## 6. 故障排除
 
-### 5.1 连接被拒绝
+### 6.1 连接被拒绝
 
 ```
 httpx.ConnectError
@@ -219,18 +176,14 @@ httpx.ConnectError
 
 **解决**：确认 `python -m mcp_tools.server` 已运行，`MCP_URL` 指向 `http://localhost:3456/mcp`
 
-### 5.2 串口读取为空
+### 6.2 串口读取为空
 
 **原因**：`serial_read` 是「取走即清」——返回的是自上次读取以来累计的数据；这段时间设备没有输出时返回 `(no data)`
 
 **解决**：优先用 `serial_expect_send`（等→发→等 一次完成）；确需裸读时加大 `timeout_s`。设备掉线会直接报 `disconnected`，而不是等超时
 
-### 5.3 请求返回 401
+### 6.3 请求返回 401
 
-```
-HTTP_ERROR: 401 — {"error":"unauthorized"}
-```
+**原因**：服务端 `config.token` 非空，但请求未携带（或携带了错误的）`X-MCP-Token` 头。公网中继下报 401 则是 `X-API-Key` 不对（不是 `X-MCP-Token`）。
 
-**原因**：服务端 `config.token` 非空，但请求未携带（或携带了错误的）`X-MCP-Token` 头
-
-**解决**：设置环境变量 `MCP_TOKEN=<token>`（`mcp_board.py` 会自动带上），MCP 客户端配置中添加同名请求头，并核对配置文件里的 `token`
+**解决**：设置环境变量 `MCP_TOKEN=<token>`（`mcp_board.py` 会自动带上），MCP 客户端配置中添加同名请求头，并核对配置文件里的 `token`。401/503 的完整定位表见 [MCP-TOOLS.md 的「连接错误定位」](MCP-TOOLS.md#连接错误定位)。

@@ -6,12 +6,32 @@
 
 from __future__ import annotations
 
+import codecs
 import configparser
+import locale
 import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 
 import psutil
+
+_INI_LOCK = threading.Lock()
+
+
+def _ansi_encoding() -> str:
+    """Return the system ANSI codec used by native Win32 apps like tftpd32.exe."""
+    if sys.platform == "win32":
+        return "mbcs"
+    enc = locale.getpreferredencoding(False) or "utf-8"
+    try:
+        codecs.lookup(enc)
+    except LookupError:
+        return "utf-8"
+    # On UTF-8 POSIX machines running unit tests for Chinese Windows INI files,
+    # gbk keeps GBK round-trip compatibility when ASCII/Chinese paths are used.
+    return "gbk" if enc.lower().startswith("utf") else enc
 
 
 class TFTPD32Wrapper:
@@ -33,28 +53,52 @@ class TFTPD32Wrapper:
             raise FileNotFoundError(f"Tftpd32.ini not found at {self.ini_file}")
 
     def set_directory(self, directory: str) -> bool:
-        """Set the TFTP root directory in ``Tftpd32.ini``."""
+        """Set the TFTP root directory in ``Tftpd32.ini`` (BOM-free ANSI)."""
         try:
             Path(directory).mkdir(parents=True, exist_ok=True)
+            ansi_enc = _ansi_encoding()
 
-            config = configparser.ConfigParser(strict=False)
-            # utf-8-sig tolerates a BOM and plain ASCII; without an explicit
-            # encoding configparser uses the locale codec (GBK on zh-CN),
-            # which raises UnicodeDecodeError on a UTF-8 ini.
-            config.read(self.ini_file, encoding="utf-8-sig")
+            with _INI_LOCK:
+                raw = self.ini_file.read_bytes()
+                decoded: str | None = None
+                for enc in ("utf-8-sig", ansi_enc, "gbk", "utf-8"):
+                    try:
+                        decoded = raw.decode(enc)
+                        break
+                    except (UnicodeDecodeError, LookupError):
+                        continue
+                if decoded is None:
+                    decoded = raw.decode(ansi_enc, errors="replace")
 
-            if "TFTPD32" not in config:
-                config["TFTPD32"] = {}
-            config["TFTPD32"]["basedirectory"] = directory
+                config = configparser.ConfigParser(strict=False)
+                config.read_string(decoded)
 
-            # Write WITHOUT a BOM: tftpd32.exe reads this ini as ANSI and
-            # a leading BOM would hide the [TFTPD32] section header.
-            with open(self.ini_file, "w", encoding="utf-8") as configfile:
-                config.write(configfile)
+                if "TFTPD32" not in config:
+                    config["TFTPD32"] = {}
+                config["TFTPD32"]["basedirectory"] = directory
+
+                # Write BOM-free ANSI/MBCS: tftpd32.exe is a Win32 ANSI app and
+                # needs the active codepage (e.g. GBK on zh-CN Windows) for
+                # non-ASCII directory names without a UTF-8 BOM prefix.
+                try:
+                    with open(self.ini_file, "w", encoding=ansi_enc) as configfile:
+                        config.write(configfile)
+                except UnicodeEncodeError:
+                    with open(self.ini_file, "w", encoding="utf-8") as configfile:
+                        config.write(configfile)
 
             return True
         except (OSError, UnicodeDecodeError, configparser.Error):
             return False
+
+    def process_pids(self) -> set[int]:
+        """Return PIDs of our managed process and any active ``tftpd32.exe``."""
+        pids: set[int] = set()
+        if self.process is not None and self.process.poll() is None:
+            pids.add(self.process.pid)
+        for proc in self._iter_tftpd32_processes():
+            pids.add(proc.pid)
+        return pids
 
     @staticmethod
     def _iter_tftpd32_processes():

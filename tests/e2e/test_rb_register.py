@@ -17,8 +17,10 @@ async def test_rb_register_tools():
     tools = await mcp.list_tools()
     names = sorted(t.name for t in tools)
     assert names == [
+        "host_status",
         "serial_connect",
         "serial_disconnect",
+        "serial_execute",
         "serial_expect_send",
         "serial_read",
         "serial_send",
@@ -29,5 +31,9 @@ async def test_rb_register_tools():
         "ssh_download",
         "ssh_execute",
         "ssh_relay_upload",
+        "ssh_shell_close",
+        "ssh_shell_exec",
+        "ssh_shell_open",
+        "ssh_shell_send",
         "ssh_upload",
     ]

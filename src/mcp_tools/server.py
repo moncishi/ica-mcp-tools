@@ -13,8 +13,11 @@ Shutdown:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hmac
+import inspect
 import logging
+import socket
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -26,11 +29,43 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware.middleware import Middleware
 
 from mcp_tools.config import AppConfig, load_config, set_config
+from mcp_tools.shared.interaction_log import (
+    get_interaction_logger,
+    init_interaction_logs,
+)
 from mcp_tools.tools import remote_board as rb_tools
 
 logger = logging.getLogger(__name__)
 
 TOKEN_HEADER = b"x-mcp-token"
+CLIENT_ID_HEADER = b"x-client-id"
+GUI_PROBE_CLIENT_ID = "_gui_probe"
+_GUI_PROBE_STATUS_TOOLS = frozenset({"tftp_control", "tunnel_control"})
+_client_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "mcp_client_id", default="anonymous"
+)
+
+
+def _extract_client_id(raw: bytes | str | None) -> str:
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="replace")
+    val = (raw or "").strip()
+    return val or "anonymous"
+
+
+def _resolve_request_client_id() -> str:
+    cid = _client_id_var.get()
+    if cid != "anonymous":
+        return cid
+    try:
+        from fastmcp.server.dependencies import get_http_headers
+
+        headers = get_http_headers() or {}
+        if isinstance(headers, dict):
+            return _extract_client_id(headers.get("x-client-id"))
+    except Exception:  # noqa: BLE001 - outside HTTP context
+        pass
+    return "anonymous"
 
 
 class _ErrorOnlyAccessFilter(logging.Filter):
@@ -68,29 +103,35 @@ class TokenAuthMiddleware:
         receive: Callable[[], Awaitable[dict[str, Any]]],
         send: Callable[[dict[str, Any]], Awaitable[None]],
     ) -> None:
-        if scope["type"] != "http" or not self._token:
+        if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
 
         headers = dict(scope.get("headers") or [])
-        provided = headers.get(TOKEN_HEADER, b"").decode("utf-8", errors="replace")
-        if not hmac.compare_digest(provided, self._token):
-            await send(
-                {
-                    "type": "http.response.start",
-                    "status": 401,
-                    "headers": [(b"content-type", b"application/json")],
-                }
-            )
-            await send(
-                {
-                    "type": "http.response.body",
-                    "body": b'{"error":"unauthorized"}',
-                }
-            )
-            return
+        if self._token:
+            provided = headers.get(TOKEN_HEADER, b"").decode("utf-8", errors="replace")
+            if not hmac.compare_digest(provided, self._token):
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 401,
+                        "headers": [(b"content-type", b"application/json")],
+                    }
+                )
+                await send(
+                    {
+                        "type": "http.response.body",
+                        "body": b'{"error":"unauthorized"}',
+                    }
+                )
+                return
 
-        await self._app(scope, receive, send)
+        client_id = _extract_client_id(headers.get(CLIENT_ID_HEADER))
+        token = _client_id_var.set(client_id)
+        try:
+            await self._app(scope, receive, send)
+        finally:
+            _client_id_var.reset(token)
 
 
 class ParamHintsMiddleware(Middleware):
@@ -109,10 +150,37 @@ class ParamHintsMiddleware(Middleware):
         self._server = server
 
     async def on_call_tool(self, context, call_next):
+        tool_name = getattr(context.message, "name", "")
+        raw_args = getattr(context.message, "arguments", None)
+        args_dict = raw_args if isinstance(raw_args, dict) else {}
+        client_id = _resolve_request_client_id()
+        cid_hint = str(
+            args_dict.get("connection_id")
+            or args_dict.get("port")
+            or args_dict.get("host")
+            or ""
+        )
+        is_gui_probe = (
+            client_id == GUI_PROBE_CLIENT_ID
+            and tool_name in _GUI_PROBE_STATUS_TOOLS
+            and args_dict == {"action": "status"}
+        )
+        if not is_gui_probe:
+            logger.info("MCP tool call: client=%s tool=%s", client_id, tool_name)
+        audit_logger = get_interaction_logger()
         try:
-            return await call_next(context)
+            result = await call_next(context)
+            if not is_gui_probe:
+                audit_logger.record_audit(
+                    client_id, tool_name, args_dict, connection_id=cid_hint, status="ok"
+                )
+            return result
         except Exception as exc:
-            hint = await self._param_hint(getattr(context.message, "name", ""), exc)
+            if not is_gui_probe:
+                audit_logger.record_audit(
+                    client_id, tool_name, args_dict, connection_id=cid_hint, status="error"
+                )
+            hint = await self._param_hint(tool_name, exc)
             if not hint:
                 raise
             raise ToolError(f"{exc}{hint}") from exc
@@ -155,12 +223,21 @@ def lifespan_factory(config: AppConfig):
     async def lifespan(app: FastMCP) -> AsyncIterator[dict]:
         # ---- startup (blocking, before accepting connections) ----
         logger.info("Starting MCP tool collection on port %d …", config.port)
+        init_interaction_logs(config.work_dir)
 
         # Step 1: Register built-in tool sets.
         rb_tools.register(app)
 
         # Step 2: Discover user plugins.
-        _discover_plugins(app, config)
+        plugins = _discover_plugins(app, config)
+
+        # Step 3: Optional outbound relay — exposes this server over the
+        # public internet via a Cloudflare Worker (see relay_client.py).
+        relay_task: asyncio.Task | None = None
+        if config.relay_enabled and config.relay_worker_url:
+            from mcp_tools.relay_client import run_relay_client
+
+            relay_task = asyncio.create_task(run_relay_client(config))
 
         # Allow shutdown notification via the state dict.
         shutdown_event = asyncio.Event()
@@ -168,7 +245,27 @@ def lifespan_factory(config: AppConfig):
         yield {"shutdown_event": shutdown_event}
 
         # ---- shutdown ----
+        if relay_task is not None:
+            relay_task.cancel()
+            try:
+                await relay_task
+            except asyncio.CancelledError:
+                pass
+            logger.info("Relay client stopped.")
         logger.info("Shutting down …")
+        for mod in plugins or ():
+            hook = getattr(mod, "shutdown", None)
+            if callable(hook):
+                try:
+                    res = hook()
+                    if inspect.isawaitable(res):
+                        await res
+                except Exception:
+                    logger.warning(
+                        "Plugin '%s' shutdown() failed",
+                        getattr(mod, "__name__", mod),
+                        exc_info=True,
+                    )
         from mcp_tools.tools.remote_board.protocol import (
             disconnect_all_connections,
         )
@@ -179,11 +276,29 @@ def lifespan_factory(config: AppConfig):
     return lifespan
 
 
-def _discover_plugins(app: FastMCP, config: AppConfig) -> None:
+def _discover_plugins(app: FastMCP, config: AppConfig) -> list[object]:
     """Discover and register user plugins."""
     from mcp_tools.plugin import discover_user_plugins
 
-    discover_user_plugins(app, config.plugin_scan_path)
+    return discover_user_plugins(app, config.plugin_scan_path)
+
+
+def _ensure_single_instance(port: int) -> None:
+    """Reject a second server instance with a friendly error.
+
+    单实例约定：一台电脑只运行一个服务（否则两个实例会抢同一个串口/端口）。
+    uvicorn 随后会 bind 同一端口；这里提前探测，失败时给明确报错而非
+    uvicorn 的裸 traceback。
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("0.0.0.0", port))
+        except OSError:
+            raise SystemExit(
+                f"端口 {port} 已被占用——服务可能已在运行（单实例约定："
+                "一台电脑只运行一个服务）。请先停止旧实例，"
+                "或确认该端口未被其他程序占用。"
+            ) from None
 
 
 def main() -> None:
@@ -193,6 +308,7 @@ def main() -> None:
     configure()
 
     config = load_config()
+    _ensure_single_instance(config.port)
     app = create_app(config)
 
     asgi_app = app.http_app(transport="streamable-http", stateless_http=True)

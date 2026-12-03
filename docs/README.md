@@ -6,6 +6,7 @@
 
 - 通过 SSH 或串口连接远程板卡、执行命令和传输文件
 - 从 `extensions/` 自动发现用户自定义 MCP 工具
+- 公网中转：Remote PC 与 Test PC 跨网访问（双方无公网 IPv4 时经 Cloudflare Worker 中转，见 [MCP-TOOLS.md 服务端与客户端配置](../MCP-TOOLS.md#服务端与客户端配置)）
 
 ## 技术栈
 
@@ -27,7 +28,7 @@
 
 # 运行测试 / Lint
 .\winvenv\Scripts\pytest
-.\winvenv\Scripts\ruff check src tests
+.\winvenv\Scripts\ruff check src extensions
 ```
 
 ## 配置
@@ -40,6 +41,7 @@
   "plugin_scan_path": "./extensions/",
   "token": "",
   "work_dir": "D:\\ica-mcp",
+  "tftp_backend": "tftpd32",
   "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
   "server_host": "<build-server-ip>",
   "server_user": "<username>",
@@ -49,7 +51,17 @@
     {"local_port": 19400, "target_host": "192.168.1.1", "target_port": 22},
     {"local_port": 19200, "target_host": "192.168.1.1", "target_port": 23}
   ],
-  "reconnect_interval_s": 15
+  "reconnect_interval_s": 15,
+  "poe_enabled": false,
+  "poe_host": "",
+  "poe_user": "root",
+  "poe_password": "",
+  "poe_ports": [],
+  "relay_enabled": false,
+  "relay_worker_url": "",
+  "relay_token": "",
+  "relay_local_url": "http://127.0.0.1:3456/mcp",
+  "relay_local_token": ""
 }
 ```
 
@@ -83,16 +95,25 @@ MCP 客户端配置示例：
 
 ## MCP 工具
 
+共暴露 24 个 MCP 工具（详细参数与返回值见 [MCP-TOOLS.md](../MCP-TOOLS.md)）：
+
+### 环境自发现
+
+| 工具 | 功能 |
+| --- | --- |
+| `host_status` | 枚举串口（零 DTR/RTS 复位风险）、活跃会话、可用 IPv4 网卡、探测出站 `preferred_ip`、`work_dir` 与启用的 PoE 映射 |
+
 ### SSH
 
 | 工具 | 功能 |
 | --- | --- |
-| `ssh_connect` | 建立 SSH 连接并返回 `connection_id` |
-| `ssh_disconnect` | 关闭 SSH 连接 |
-| `ssh_execute` | 在已连接设备上执行命令 |
-| `ssh_upload` | 通过 SFTP 上传文件，不可用时回退到传统 SCP |
-| `ssh_download` | 通过 SFTP 下载文件，不可用时回退到传统 SCP |
-| `ssh_relay_upload` | Windows 从 Ubuntu 拉取文件后转发到开发板 |
+| `ssh_connect` | 建立 SSH 连接（支持密码 / `private_key`）并返回 `connection_id` |
+| `ssh_disconnect` | 关闭 SSH 连接并清理注册表 |
+| `ssh_execute` | 单次隔离 `exec_command` 命令执行，精确返回 `exit_code` 与 `[stderr]` |
+| `ssh_shell_open` / `ssh_shell_exec` / `ssh_shell_send` / `ssh_shell_close` | 持久化 `invoke_shell` 交互 PTY 会话（保持 `cd`/环境变量与交互上下文） |
+| `ssh_upload` | 从 `work_dir` 通过 SFTP 上传文件，运行期 SFTP 失效自动回退 SCP |
+| `ssh_download` | 下载文件至 `work_dir` 精确路径，运行期 SFTP 失效自动回退 SCP |
+| `ssh_relay_upload` | 从构建机 / Ubuntu 经 MCP server 中转上传至目标板卡（源端支持配置默认值回退） |
 
 当 MCP 服务运行在 Windows、源文件位于 Ubuntu 时，先连接 ARM，再调用：
 
@@ -114,26 +135,28 @@ Windows MCP 会通过传统 SCP 将文件拉到临时目录，再通过目标连
 
 | 工具 | 功能 |
 | --- | --- |
-| `serial_connect` | 打开串口并返回 `connection_id`，可指定 `capture_file` 全程落盘 |
+| `serial_connect` | 打开串口并返回 `connection_id`（支持预置 `dtr`/`rts`、`capture_file` 与 `reconnect_grace_s`） |
 | `serial_disconnect` | 关闭串口并结束后台线程 |
-| `serial_status` | 探测串口是否存在、是否被占用（刷机前检查） |
-| `serial_expect_send` | 等提示符 → 发命令 → 等响应标志，一次调用完成 U-Boot 交互；post 匹配只认发送后的新数据（不被残留/回显误命中） |
-| `serial_send` | 向串口写入文本（支持 `\xNN` 转义），不等待响应 |
-| `serial_read` | 取走并清空累计收到的数据 |
-| `serial_set_baud` | 就地改波特率，不必断开重连（`capture_file` 时间线零断档） |
+| `serial_status` | 枚举检查串口存在性与本服务占用状态（绝不开关硬件串口） |
+| `serial_execute` | 提示符环境下执行命令（自动追加 `line_ending` 并剥离回显与结尾提示符） |
+| `serial_expect_send` | 等提示符 → 发命令 → 等响应；返回尾部 ≤64KB `output`（含超时）、分离的 `pre/post_matched_text` |
+| `serial_send` | 向串口写入文本（支持 `\xNN` 转义与可选 `timeout_s`），不等待响应 |
+| `serial_read` | 取走并清空累计收到的数据（锁等待计入 `timeout_s`） |
+| `serial_set_baud` | 就地改波特率，不必断开重连（`capture_file` 与交互日志时间线零断档） |
 
 连接后读线程持续采集（同时写入 `capture_file`），监控线程每秒探测端口、拔线立即报错。既可用 `serial_expect_send` 一步到位，也可用显式的 `serial_send` / `serial_read` 两阶段流程自行控制时机；`connection_id` 可用端口名（`COM3`）或省略（单会话时）。
 
-### 文件与 TFTP（`extensions/sc_board` 插件）
+### 文件、TFTP 与电源控制（`extensions/sc_board` 插件）
 
 | 工具 | 功能 |
 | --- | --- |
 | `file_pull` | 从构建服务器 scp 拉取产物到 `work_dir`（TFTP 根），返回 sha256 |
-| `tftp_control` | start / stop / status 控制 TFTPD32 |
+| `tftp_control` | start / stop / status 控制 TFTP 服务（支持 `builtin` 纯 Python 与 `tftpd32` 双轨切换） |
+| `poe_control` | 控制与查询 TP-LINK TL-SG2206LP 交换机 `1-4` 口 PoE 上下电/重启与 `1-6` 口速率状态（支持串口/IP 映射定位） |
 | `tunnel_control` | start / stop / status 管理 SSH 反向隧道（DUT 端口映射到服务器 `127.0.0.1`，看门狗自动重连） |
 | `file_get` | 读取 `work_dir` 下文件（串口日志等）并 base64 回传 |
 
-三者的路径参数都限制在 `work_dir` 内，拒绝 `..` 穿越。
+上述文件类路径参数（含 `ssh_upload` / `ssh_download`、`capture_file`、`tftp_control`、`file_pull`、`file_get`）均严格限制在 `work_dir` 内，拒绝 `..` 穿越与外部绝对路径。
 
 ## 板卡命令行包装器
 
@@ -171,28 +194,31 @@ def register(mcp: FastMCP) -> None:
 
 ## 测试
 
-```bash
-.venv/bin/python -m pytest
-.venv/bin/python -m pytest --cov=mcp_tools --cov-report=term-missing
+```powershell
+.\winvenv\Scripts\pytest
+.\winvenv\Scripts\pytest --cov=mcp_tools --cov-report=term-missing
 ```
 
-硬件相关测试通过 mock 隔离 SSH 和串口传输层。
+硬件相关测试通过 mock 隔离 SSH 和串口传输层，完整测试体系见 [testing.md](./testing.md)。
 
 ## 项目结构
 
 ```text
 .
 ├── config/                     # MCP 配置
-├── extensions/                 # 用户插件扫描目录
+├── extensions/                 # 插件目录（自带 sc_board：TFTP/PoE/隧道/文件交换）
 ├── src/mcp_tools/
 │   ├── server.py               # FastMCP 入口与生命周期
-│   ├── config.py               # JSON 配置加载
+│   ├── gui.py                  # Tkinter 控制台/设置/帮助桌面面板
+│   ├── config.py               # JSON 配置加载与 work_dir 边界校验
 │   ├── plugin.py               # 插件发现协议
 │   ├── mcp_board.py            # MCP HTTP 命令行包装器
-│   ├── shared/                 # 公共工具
-│   └── tools/remote_board/     # SSH、串口和文件传输
+│   ├── relay_client.py         # 公网中转客户端（WS 隧道 → 本地 FastMCP）
+│   ├── shared/                 # 公共模块（logger、network、interaction_log）
+│   └── tools/remote_board/     # SSH（含交互 Shell）、串口引擎、中转与协议注册表
 ├── tests/                      # pytest 测试
 ├── docs/                       # 架构、测试与历史归档文档
+├── thirdparty/                 # 第三方组件：logo、tftpd32、relay Worker 源码（worker/）
 └── AGENTS.md                   # Agent 工作说明（约束与操作手册）
 ```
 
@@ -204,6 +230,7 @@ def register(mcp: FastMCP) -> None:
 | [busy-logic.md](./busy-logic.md) | 业务逻辑：实现范围、串口交互行为契约、客户痛点驱动的设计取舍 | 业务行为与设计取舍 |
 | [architecture.md](./architecture.md) | 架构基线：拓扑、模块职责、数据流 | 架构与模块职责 |
 | [testing.md](./testing.md) | 测试体系：怎么跑、怎么写、mock/E2E 约定 | 测试体系与基线 |
+| [code-review-remediation.md](./code-review-remediation.md) | 当前代码审查修复契约：范围、分工、验收清单 | 本轮修复范围与验收条件 |
 | `usage.md`（仓库根） | 详细使用指南（快速开始、工具、配置、排障） | 分步骤操作细节 |
 | `MCP-TOOLS.md`（仓库根） | 全部 MCP 工具的参数级参考（连接 ID、work_dir、刷机调用序列） | 工具参数与返回值细节 |
 | [py-rewrite-plan.md](./py-rewrite-plan.md) | 历史归档：项目起源实施计划 | 无（只读历史） |

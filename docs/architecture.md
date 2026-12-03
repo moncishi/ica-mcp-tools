@@ -32,61 +32,80 @@ MCP 客户端 (Copilot / Claude 等)          bash 子代理 / 脚本
 3. Discover user plugins from `extensions/` directory
 4. Serve `streamable-http` via `app.http_app()` + `uvicorn.run()`，每个 HTTP 请求经过 token 中间件
 
-Shutdown 断开所有板卡连接（`disconnect_all_connections()`）。
+Shutdown 断开所有板卡连接（`disconnect_all_connections()`）并调用插件 `shutdown()` 清理托管子进程/套接字（内置 TFTP / `tftpd32.exe` / 反向隧道）。
 
-### Token 鉴权（`TokenAuthMiddleware`）
+### Token 与客户端标识（`TokenAuthMiddleware` / `ParamHintsMiddleware`）
 
-- 纯 ASGI 中间件包装 `http_app()`，校验请求头 `X-MCP-Token`，与 `config.token` 用 `hmac.compare_digest` 比较。
-- `config.token` 为空 = 不鉴权（仅调试）；失败返回 `401 {"error":"unauthorized"}`；lifespan scope 直接放行。
-- CLI 客户端 `mcp_board.py` 通过环境变量 `MCP_TOKEN` 附带该头。
-
-### 参数提示（`ParamHintsMiddleware`）
-
-- FastMCP middleware（`server.py`，经 `app.add_middleware` 挂在 `tools/call` 链上）：校验类错误（拼错/未知参数、缺参）重抛时追加 `Available params for <tool> (* = required): port*, baudrate, capture_file`，agent 一次自纠；对插件注册的工具同样生效。非校验类错误原样透传。
+- 纯 ASGI 中间件包装 `http_app()`，校验请求头 `X-MCP-Token`（与 `config.token` 用 `hmac.compare_digest` 比较，`config.token` 为空仅调试），同时提取 `X-Client-ID`（缺省 `anonymous`）注入请求上下文；lifespan scope 直接放行。
+- FastMCP middleware（`ParamHintsMiddleware`）记录每次 `tools/call` 审计日志（写入 `shared/interaction_log.py`，敏感字段掩码 `***`），校验类错误重抛时追加 `Available params for <tool> (* = required): ...` 提示。
+- CLI 客户端 `mcp_board.py` 通过 `MCP_TOKEN` / `MCP_TESTPC` / `MCP_CLIENT_ID` 环境变量附带请求头。
 
 ### 日志策略
 
-- access log 只记状态码 ≥ 400（`_ErrorOnlyAccessFilter`，成功请求不刷屏）；stateless 收尾的 `Terminating session: None` INFO 压为 WARNING（`shared/logger.py`）。其余启动/插件/连接 INFO 保留。
+- access log 只记状态码 ≥ 400（`_ErrorOnlyAccessFilter`，成功请求不刷屏）；stateless 收尾的 `Terminating session: None` INFO 压为 WARNING（`shared/logger.py`）。
+- 统一连接交互与审计日志（`shared/interaction_log.py`）：每次服务实例启动时在 `work_dir/logs/` 按实例 ID 生成唯一审计文件与逐连接归档文件（`<instance>_serial_COM3.log` / `<instance>_ssh_<host>_<port>.log`），单文件 50MB 轮转（保留 5 份）；串口显式 `capture_file` 继续维持纯原始字节镜像。
 
-### Remote Board (`src/mcp_tools/tools/remote_board/`)
+### Remote Board & Shared Discovery (`src/mcp_tools/tools/remote_board/` & `shared/network.py`)
 
-- **Protocol-specific tools**: 17 MCP tools — SSH 6 个（`ssh_connect/disconnect/execute/upload/download/relay_upload`）、Serial 7 个（`serial_connect/disconnect/status/send/expect_send/read/set_baud`）、`extensions/sc_board` 4 个（`tftp_control/tunnel_control/file_pull/file_get`）。No unified `board_*` tools。
-- **SSH** (`ssh.py`): `SSHConnection` via paramiko + `asyncio.to_thread`. `ssh_execute` returns output + exit code. File transfer via SFTP.
-- **Serial** (`serial.py`)：后台**读线程**持续把串口数据灌入有界 `_rx_buffer`（超限丢最老字节）并镜像写入 `capture_file` 全量落盘；后台**监控线程**每秒探测端口存在性，拔线即置 `connection_lost`。同步原语 `expect_one`（整行消费防膨胀、命中消费到匹配末尾）、`read_all`（取走即清）、`send_text`（`\xNN` 转义）、`expect_send`（pre→send→post 一次调用；**post 默认严格匹配**：发送前残留缓冲丢弃、命令回显行吸收，只认发送后新数据，`legacy_match=True` 回退旧行为，返回含 `ignored_stale_bytes`/`ignored_echo_bytes`/`matched_after_send`）、`set_baud`（pyserial 就地改速，capture 句柄不变）——工具层一律经 `asyncio.to_thread` 调用。`serial_send`/`serial_read` 保留，供显式两阶段流程使用（`send_data=""` 的纯等待调用保留全缓冲匹配语义）。
-- **Connection registry**: Module-level `_connections` dict in `protocol.py` — keyed by connection id（serial `serial://{port}`、ssh `ssh://{host}:{port}`）。查找经 `find_connection()` 宽容解析：完整 id / 端口名（`COM20`）/ 参数省略（仅一个串口会话时），无法唯一确定时错误列出候选；`connection_lost` 的残骸在查找时清理，`serial_disconnect`/`ssh_disconnect` 成功后调用 `remove_connection`，`serial_connect` 对同端口旧会话先断再开（Windows 端口独占）。All connections auto-disconnected on server shutdown.
-- **Thread safety**: Each connection uses an `asyncio.Lock`; paramiko ops offloaded to `asyncio.to_thread`。工具层 `serial_send`/`serial_expect_send`/`serial_read` 包 `async with conn._lock:`，并发 MCP 调用不会交错读写同一串口。
+- **Protocol-specific tools**: 24 MCP tools — 环境自发现 1 个（`host_status`）、SSH 10 个（`ssh_connect/disconnect/execute/upload/download/relay_upload` + 持久 PTY 会话 `ssh_shell_open/shell_exec/shell_send/shell_close`）、Serial 8 个（`serial_connect/disconnect/status/execute/send/expect_send/read/set_baud`）、`extensions/sc_board` 5 个（`tftp_control/poe_control/tunnel_control/file_pull/file_get`）。业务行为与设计取舍详见 [busy-logic.md](./busy-logic.md)。
+- **Environment Discovery** (`shared/network.py` + `host_status` / `serial_status`): 串口探测只做操作系统枚举与 `_connections` 查表，绝不打开硬件串口（避免 DTR/RTS 复位）；网络探测列出活跃 IPv4 网卡并支持向 `target_host` 发起无发包 UDP 路由探测出站 `preferred_ip`。
+- **SSH** (`ssh.py`): `SSHConnection` via paramiko + `asyncio.to_thread`。双模式执行：`execute()`（独立 `exec_command` 通道返回精确 `exit_code`）与持久交互 `invoke_shell()`（`shell_open/shell_exec/shell_send/shell_close`）；`upload/download` 支持运行期 SFTP 失败自动关闭 SFTP 并回退 SCP，工具层严格校验 `local_path` 位于 `work_dir`；`ssh_execute`/传输遇到死连接时清理注册表。
+- **Serial** (`serial.py`)：后台**读线程**与**监控线程**分别通过 `_io_lock` / `_capture_lock` 与同步调用互斥；支持 `dtr`/`rts` 在 `open()` 前预置、可选 `reconnect_grace_s` 断线重枚举容忍、`expect_send` 在 `post_pattern` 等待期保留尾部 ≤64KB 过程日志（含超时）及分离 `pre_matched_text`/`post_matched_text`、`_skip_echo` 容忍前导空白与提示符同行回显、`serial_execute` 应用连接级 `line_ending`；所有阻塞工具通过 `_op_lock` + `_op_cancel` 防止协程取消后线程重入。
+- **Connection registry**: Module-level `_connections` dict in `protocol.py`，`find_connection()` 支持完整 ID / 端口名 / 单会话省略；`ssh_connect` 与 `serial_connect` 重连前先同步断开旧会话。
+- **Thread safety**: Each connection uses an `asyncio.Lock`（串口额外配 `_op_lock` / `_op_cancel` 防取消竞态与锁预算超时）。
+
+### 公网中转（`src/mcp_tools/relay_client.py` + Cloudflare Worker）
+
+跨网访问：Remote PC 与 Test PC 不在同一局域网、双方均无公网 IPv4 时，经公网中转暴露本服务。
+
+```text
+Remote PC (Devin CLI / Copilot)
+        │ MCP over HTTP + SSE（X-API-Key 鉴权）
+        ▼
+Cloudflare Worker /mcp ──► RelayDO ──WebSocket 隧道──► Test PC 主动出站连 /relay
+        │ 整包转发（Worker 不感知 MCP）                    │
+        ▼                                                 ▼
+        └────────────── 响应流式回传 ◄──────────── relay_client.py ──► 本地 FastMCP
+```
+
+- **Worker 不感知 MCP 协议**：`/mcp` 的 HTTP 请求（方法/路径/头/base64 body）整包经 WS 隧道转发，响应（含 SSE 流）分块回传。工具列表、会话、协议升级都由 Test PC 本地服务决定——Worker 永远不用随工具集改动。源码在 `thirdparty/worker/`（随仓库维护）：`relay.ts`（RelayDO：WS 持有 + HTTP 隧道 + SSE 空闲 15s 注入 `:\n\n` keep-alive + 单请求 600s 超时）、`index.ts`（`/relay` 与 `/mcp`；`/mcp` X-API-Key 鉴权，**X-TestPC 头路由到对应 Test PC 的 DO 实例**——多台 Test PC 按名隔离；`X-Client-ID` 透传给 Test PC）。
+- **隧道协议**（JSON over WS）：Worker→Test PC `http_request{id,method,path,headers,body(base64)}`；Test PC→Worker `http_response_start{status,headers}` + `http_chunk{data(base64),≤64KB}`×N + `http_end{error|null}`；双向 `ping/pong` 心跳。
+- **`relay_client.py`**：独立 asyncio 客户端（`python -m mcp_tools.relay_client`），断线指数退避重连（1s→60s 封顶，健康会话后重置）；本地转发用 httpx 流式（不设读超时，由 Worker 600s 隧道超时兜底）；回传头只保留 `content-type`/`mcp-session-id` 白名单。`config.relay_enabled` 时 `server.py` lifespan 自动后台启动，随服务启停。
+- **配置**（`AppConfig`）：`relay_enabled` / `relay_worker_url`（`wss://<worker>/relay`）/ `relay_token`（Test PC 接入）/ `relay_name`（本机身份，空 = `default`，多台 Test PC 每台唯一）/ `relay_local_url`（默认本机 `/mcp`）/ `relay_local_token`（本地服务鉴权，空=无）。
 
 ### CLI 客户端 (`src/mcp_tools/mcp_board.py`)
 
-纯 HTTP 客户端，不实现板卡逻辑：解析命令行参数 → 向 `server.py` POST `tools/call`。服务只能执行 bash 的子代理/脚本/CI；调用方均为 MCP 客户端时可忽略。`MCP_URL` 默认 `http://127.0.0.1:3456/mcp`，`MCP_TOKEN` 环境变量携带鉴权头。
+纯 HTTP 客户端，不实现板卡逻辑：解析命令行参数（`host-status`、`ssh`、`serial`、`sc` 全子命令）→ 向 `server.py` POST `tools/call`，兼容无空格 SSE `data:` 与多行事件解析，并在工具返回 `isError: true` 时以非 0 退出。
 
 ### GUI 控制台 (`src/mcp_tools/gui.py` + `run_gui.py`)
 
-Tkinter 控制面板：顶部 tab bar（`帮助` 最左 + `控制台`；帮助页显示版本号/发布时间等，数据源 `mcp_tools.__init__` 的 `__version__`/`__release_date__`，见纯函数 `about_info()`）、编辑配置（`build_config` 校验后写回）、以子进程启停 MCP 服务并回显日志、状态面板（端口探测 + 经 MCP HTTP 查询 TFTP/隧道状态 + 本机串口列表）。`run_gui.py` 是打包入口：源码树跑 `pythonw run_gui.py`，frozen 时 `ica-mcp-gui.exe --serve` 直接跑服务端。GUI 只依赖纯函数（`build_config`/`parse_sse`/`probe_port` 等，见 `tests/test_gui.py`），不依赖 Tk 可测。
+Tkinter 控制面板，分 `控制台` / `设置` / `帮助` 三个 tab：`控制台` 专注运行状态（服务/端口/TFTP/隧道/串口/PoE 开关摘要）、启停控制与深色实时日志/交互流视图（切换 `stdout`、`Agent 审计` 与各连接日志，显示最近操作方 `X-Client-ID`）；`设置` tab 按「基础服务与 TFTP / 串口与构建服务器 / PoE 交换机电源控制（含 1-4 口↔串口下拉/IP 映射）/ 公网中转与反向隧道」4 组折叠滚动呈现（保存时自动联动回环 `relay_local_url` 端口与 `relay_local_token`）；Windows 用 `CREATE_NEW_PROCESS_GROUP` + `CTRL_BREAK_EVENT` 优雅停服，超时后 `kill()`；状态探测严格经主线程只读快照 `_runtime_snapshot` 隔离 `StringVar`。纯函数可不依赖 Tk 单测（见 `tests/test_gui.py`）。
 
 ### Configuration (`src/mcp_tools/config.py`)
 
-Dataclass `AppConfig` loaded from JSON with defaults for all fields. Config file path resolved relative to CWD（以 UTF-8-sig 读取，容忍 Windows 写入的 BOM）。
+Dataclass `AppConfig` loaded from JSON with defaults for all fields（以 UTF-8-sig 读取，容忍 Windows 写入的 BOM）。
 
 | 字段 | 默认值 | 用途 |
 |------|--------|------|
-| `port` / `plugin_scan_path` | 3456 / `./extensions/` | 原有 |
+| `port` / `plugin_scan_path` | 3456 / `./extensions/` | 服务端口 / 插件目录 |
 | `token` | `""` | HTTP 鉴权，空 = 关闭 |
 | `work_dir` | `D:\ica-mcp` | 唯一交换目录（固件 + 日志，也是 TFTP 根） |
 | `tftpd32_dir` | `D:\004.software\tftpd客户服务端` | `tftpd32.exe` + `Tftpd32.ini` 所在目录 |
-| `server_host` / `server_user` | `<build-server-ip>` / `<username>` | `file_pull` 的 scp 源 |
+| `server_host` / `server_port` / `server_user` / `server_key_path` | `<build-server-ip>` / `22` / `<username>` / `""` | 构建机地址、端口、用户与可选私钥（`file_pull` / `tunnel` / `ssh_relay_upload` 默认源） |
 | `serial_rx_max_mb` / `serial_default_baud` | 1 / 115200 | 串口接收缓冲上限、默认波特率 |
+| `tftp_backend` / `tftp_port` | `"tftpd32"` / `69` | TFTP 后端开关（`"builtin"` 纯 Python 内置 / `"tftpd32"` 外置）与监听端口 |
+| `poe_enabled` / `poe_host` / `poe_user` / `poe_password` / `poe_ports` | `false` / `""` / `"root"` / `""` / `[]` | TP-LINK PoE 交换机开关、登录配置（明文由服务端 `securityEncode` 混淆）及 `1-4` 口↔串口/IP 映射 |
 | `tunnel_forwards` | `[]` | 反向隧道转发表 `[{"local_port", "target_host", "target_port"}]` |
 | `reconnect_interval_s` | 15 | 隧道看门狗检测间隔（秒） |
 
-- `AppConfig.resolve_in_work_dir(name)`：把相对名解析到 `work_dir` 下、绝对名校验必须落在其中（大小写不敏感，防 `..` 穿越），越界抛 `ValueError`。
+- `AppConfig.resolve_in_work_dir(name)`：保留原始大小写返回解析路径，比较侧走 `normcase`（大小写不敏感，防 `..` 与跨盘符穿越），越界抛 `ValueError`。
 - `set_config()` / `get_config()`：服务启动时发布活动配置——工具与插件协议只拿到 `FastMCP` 实例，通过它读取配置。
 
 ### Plugin system (`src/mcp_tools/plugin.py`)
 
-Scans `extensions/` directory for subdirectories that export `register(mcp: FastMCP) -> None`. Failed plugins are skipped with `[SKIP]` log warning — other plugins and the server continue unaffected. Directory names must be valid Python identifiers.
+Scans `extensions/` directory for subdirectories that export `register(mcp: FastMCP) -> None`（可选导出 `shutdown()` 随服务 `lifespan` 退出清理）。
 
-当前自带插件 `extensions/sc_board/`：`tftp_control`（起停 TFTPD32）、`tunnel_control`（SSH 反向隧道 `start/stop/status`，见 `tunnel.py` 的 `ReverseTunnel`：paramiko remote-forward，密码仅内存，看门狗自动重连，端口被占时明确报错）、`file_pull`（scp 拉固件到 `work_dir`）、`file_get`（读 `work_dir` 下日志回传 base64）；路径参数统一走 `resolve_in_work_dir` 校验。
+当前自带插件 `extensions/sc_board/`：`tftp_control`（支持 `tftp_backend` 在纯 Python 内置 `BuiltinTFTPServer`/`py3tftp` 与 `tftpd32.exe` 间切换；前置校验 exe/ini、线程锁+无 BOM 系统 ANSI 写 ini、托管真实目录与 UDP 端口探测）、`poe_control`（TP-LINK TL-SG2206LP `1-4` 口上下电/重启与 `1-6` 口速率状态，支持按串口/IP 映射定位与串行防高频保护）、`tunnel_control`（SSH 反向隧道 `start/stop/status`，支持密码或 `server_key_path`）、`file_pull`（校验 `server_user` 后原子 `.part`+`os.replace` 拉取到 `work_dir`）、`file_get`（支持 `offset` / `tail_bytes` / 截断 `reset` 标记读取 `work_dir` 日志）。
 
 ### 打包与安装（`installer/ica-mcp-server.iss`）
 

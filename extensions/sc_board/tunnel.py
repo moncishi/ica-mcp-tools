@@ -132,12 +132,48 @@ class ReverseTunnel:
             [f["local_port"] for f in self._cfg.tunnel_forwards],
         )
 
+    def _load_private_key(self) -> paramiko.PKey | None:
+        key_path = getattr(self._cfg, "server_key_path", "") or ""
+        if not key_path:
+            return None
+        key_classes = [
+            cls
+            for cls in (
+                getattr(paramiko, "Ed25519Key", None),
+                getattr(paramiko, "RSAKey", None),
+                getattr(paramiko, "ECDSAKey", None),
+                getattr(paramiko, "DSSKey", None),
+            )
+            if cls is not None
+        ]
+        last_exc: Exception | None = None
+        for cls in key_classes:
+            try:
+                return cls.from_private_key_file(
+                    key_path, password=self._password or None
+                )
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+        raise RuntimeError(f"Failed to load SSH key {key_path!r}: {last_exc}")
+
     def _connect_transport(self) -> None:
-        transport = paramiko.Transport((self._cfg.server_host, 22))
-        transport.connect(
-            username=self._cfg.server_user,
-            password=self._password,
-        )
+        server_port = int(getattr(self._cfg, "server_port", 22) or 22)
+        transport = paramiko.Transport((self._cfg.server_host, server_port))
+        try:
+            connect_kwargs: dict = {
+                "username": self._cfg.server_user,
+            }
+            pkey = self._load_private_key()
+            if pkey is not None and not self._password:
+                connect_kwargs["pkey"] = pkey
+            else:
+                connect_kwargs["password"] = self._password
+                if pkey is not None:
+                    connect_kwargs["pkey"] = pkey
+            transport.connect(**connect_kwargs)
+        except Exception:
+            transport.close()
+            raise
         transport.set_keepalive(30)
         self._transport = transport
 
@@ -166,6 +202,10 @@ class ReverseTunnel:
     def _watchdog_loop(self) -> None:
         while not self._stop_event.wait(self._cfg.reconnect_interval_s):
             with self._lock:
+                # stop() may have been called while we were waiting for the
+                # lock; a reconnect started after a stop would leak the ports.
+                if self._stop_event.is_set():
+                    return
                 if self._transport is not None and self._transport.is_active():
                     continue
                 logger.warning("tunnel down, reconnecting…")
@@ -192,8 +232,12 @@ class ReverseTunnel:
     def stop(self) -> None:
         """Cancel forwards, close the transport, stop the watchdog."""
         self._stop_event.set()
+        watchdog = self._watchdog
+        if watchdog is not None:
+            watchdog.join(5)
         with self._lock:
             self._close_transport()
+        self._password = ""
         logger.info("tunnel: stopped")
 
     def status(self) -> dict:

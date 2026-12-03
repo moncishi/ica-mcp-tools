@@ -9,7 +9,7 @@ Agent 工作说明：关键信息、硬约束、用户偏好与操作手册；**
 # Install (editable + dev deps)
 pip install -e ".[dev]"
 
-# Run all tests (176 passed + 22 hardware skipped, asyncio_mode=auto)
+# Run all tests (279 non-hardware + 22 hardware = 301 static test defs, asyncio_mode=auto; 前次 Linux 实测 275 passed + 2 skipped，新增 2 条用例待 Windows winvenv 复核)
 pytest
 
 # Run a single test file
@@ -21,8 +21,8 @@ pytest tests/remote_board/test_ssh.py -k connect
 # With coverage
 pytest --cov=mcp_tools --cov-report=term-missing
 
-# Lint
-ruff check .
+# Lint (src 与 extensions 零告警；tests/ 尚有 16 条既有 unused-import/E402)
+ruff check src extensions
 
 # Start the server (streamable-http on 0.0.0.0:3456)
 python -m mcp_tools.server
@@ -30,7 +30,29 @@ python -m mcp_tools.server
 # Serial CLI
 python -m mcp_tools.tools.remote_board.cli --list-ports
 python -m mcp_tools.tools.remote_board.cli --port /dev/ttyUSB0 send "ls"
+
+# Relay client (公网中转，见 docs/architecture.md 与 MCP-TOOLS.md「服务端与客户端配置」)
+python -m mcp_tools.relay_client            # 独立运行（读 config，relay_enabled=true）
+python -m mcp_tools.relay_client --config X.json
 ```
+
+## 红线
+
+- `config/mcp-server.config.json` 已入库，作**示例 demo**：只放占位符/示例值；真实密钥（`token`、`relay_token`、构建服务器密码等）绝不写入该文件——部署时在目标机器本地填写。
+
+## 使用约定
+
+- 单实例：一台电脑只运行一个服务（重复启动被端口检测拒绝，见 usage.md §1.3）。
+- 多 Test PC：每台 Test PC 配唯一 `relay_name`，Remote PC 用 `X-TestPC` 请求头选择目标（缺省 `default`）；`X-Client-ID` 声明客户端身份（Worker 透传，Test PC 日志可见谁在操作）。见 MCP-TOOLS.md「服务端与客户端配置」。
+- 连接状态全局共享（无客户端归属）：同一时刻只从一个入口操作串口/SSH 会话。
+
+## 打包注意事项
+
+- **编译安装包前必须确认 `config/mcp-server.config.json` 是 demo 版**（无真实 token / relay_name / relay_enabled=false）——否则真实值会打包进安装包。踩过：config 未 demo 化时把残留的 `relay_name` 打包进去，与安装向导插入的值形成 JSON 重复键，后值（打包值）覆盖用户输入，表现为"安装时填 A 装完却是 B"。
+- 安装器（.iss `CurStepChanged`）对 `relay_name` 是**替换优先、无则插入**，安装后 config 只有一行、值 = 向导输入；`relay_enabled/relay_worker_url/relay_token` 无论勾选与否都会重写（勾选 → 写入向导值；**取消勾选 → 显式写回 `false`/空**，否则覆盖安装时旧 config 里的 `relay_enabled=true` 会残留）。
+- 安装器不再硬编码中转密钥：`RelayWorkerUrl` / `RelayToken` 改为编译期 `#define`，用 `ISCC.exe /DRelayWorkerUrl=... /DRelayToken=...` 注入；**不注入时为空值**，不会打包出真实 token。
+- **`runtime/python/` 不入库，但打包必需**：安装器 `.iss:41` 把 `..\runtime\python\*` 打成 `{app}\python`（面向无 Python 的客户机）。该目录是 CPython 3.11 embeddable 发行版的解压产物（约 180 MB / 7500 个文件），已进 `.gitignore`。**全新 clone 的机器上没有它，直接编译会失败**——从官方 `python-3.11.x-embed-amd64.zip` 解压到 `runtime\python\` 即可（保持 `python.exe` 位于该目录根下）。
+- 换行策略由 `.gitattributes` 固化：文本文件一律 LF 入库/检出，`*.bat/*.cmd/*.ps1/*.iss/*.ini` 用 CRLF，二进制（`*.exe/*.dll/*.chm/*.docx` 等）标记 `binary` 以防被当文本改写。别再依赖各机器的 `core.autocrlf`。
 
 ## Architecture
 
@@ -38,17 +60,15 @@ python -m mcp_tools.tools.remote_board.cli --port /dev/ttyUSB0 send "ls"
 
 ## Testing
 
-测试怎么跑、分层与 mock/E2E 约定见 [docs/testing.md](docs/testing.md) — 权威：测试体系；当前基线 176 passed + 22 hardware skipped（真机用例默认 skip）。
+测试怎么跑、分层与 mock/E2E 约定见 [docs/testing.md](docs/testing.md) — 权威：测试体系；当前静态口径 279 非硬件用例 + 22 hardware（前次 Linux 实测 275 passed + 2 skipped，2026-11-27 新增 2 条用例待 `winvenv` 复核；真机用例默认 skip）。
 
 ## 已知限制（当前状态，未修）
 
 以下为已确认但**未修复**的既有局限，评估改动前先知悉：
 
-- `remote_board/protocol.py` `save_connection`：`except (RuntimeError, Exception)` 冗余；旧连接用 `ensure_future` 断开，失败静默。
-- `remote_board/serial.py`：`ExecuteResult.duration_ms` 恒为 `0.0`（未实测计时）。
-- `gui.py`：状态线程读 Tk `StringVar`（严格非线程安全）；`mcp_call` 超时 `3.0s` 偏短，TFTP/隧道状态偶发“取不到”。
-- `sc_board` `file_get`：默认上限 64MB → 约 85MB base64 单条 JSON，可能超 MCP 消息上限。
-- `mcp_board.py` CLI：缺 `serial` 的 `expect-send` / `set-baud` / `status` 子命令（功能缺口，非 bug）。
+- `remote_board/protocol.py` `save_connection`：直接调底层 `save_connection` 时旧连接仍走 `ensure_future` 断开（`ssh_connect` / `serial_connect` 工具层已改为同步 `await` 先断后写）。
+- `gui.py`：`mcp_call` 探测超时 `3.0s` 偏短，TFTP/隧道状态在高负载时偶发“取不到”。
+- `sc_board` `file_get`：全量默认上限仍为 64MB（超出单条 WS 消息 16MB 限制时应传 `offset` / `tail_bytes` / 较小 `max_bytes` 分片读取）。
 
 ## Behavioral Guidelines
 

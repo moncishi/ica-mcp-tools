@@ -120,3 +120,53 @@ async def test_relay_upload_cleans_temp_file_when_target_fails():
         )
 
     assert temp_paths and not os.path.exists(temp_paths[0])
+
+
+@pytest.mark.asyncio
+async def test_relay_upload_passes_key_filename():
+    payload = b"key-relay"
+    source_client = MagicMock()
+    source_client.get_transport.return_value = MagicMock()
+    scp = MagicMock()
+    scp.get.side_effect = lambda _src, local_path: open(local_path, "wb").write(payload)
+    scp_client = MagicMock()
+    scp_client.return_value.__enter__.return_value = scp
+
+    target = MagicMock()
+    target.upload = AsyncMock(
+        return_value=TransferResult(bytes_transferred=len(payload), duration_ms=1.0)
+    )
+
+    async def run_in_thread(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    with (
+        patch("asyncio.to_thread", side_effect=run_in_thread),
+        patch(
+            "mcp_tools.tools.remote_board.relay.paramiko.SSHClient",
+            return_value=source_client,
+        ),
+        patch("mcp_tools.tools.remote_board.relay.SCPClient", scp_client),
+    ):
+        await relay_upload(
+            target,
+            source_host="192.168.1.20",
+            source_port=2222,
+            source_username="builder",
+            source_password="",
+            source_path="/build/fw.bin",
+            target_path="/tmp/fw.bin",
+            timeout=30.0,
+            source_key_path="/home/u/.ssh/id_ed25519",
+        )
+
+    source_client.connect.assert_called_once_with(
+        hostname="192.168.1.20",
+        port=2222,
+        username="builder",
+        password=None,
+        timeout=30.0,
+        look_for_keys=True,
+        allow_agent=True,
+        key_filename="/home/u/.ssh/id_ed25519",
+    )
