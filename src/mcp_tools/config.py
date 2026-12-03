@@ -37,10 +37,10 @@ class AppConfig:
     # [{"port": 1..4, "serial": "COM3", "ip": "192.168.1.10"}]
     # 公网中转（relay client 出站连 Cloudflare Worker，见 relay_client.py）
     relay_enabled: bool = False  # server 启动时是否后台运行 relay 客户端
-    relay_worker_url: str = ""  # wss://<worker>/relay，Test PC 接入点
+    relay_worker_url: str = ""  # wss://<worker>/device/connect，dc-cloudflare-server 接入点
     relay_token: str = ""  # Test PC 接入 worker 的 token
     relay_name: str = ""  # 本机身份名（唯一；空 = default）。多台 Test PC 时
-    # 严格经 Header X-TestPC 区分：Test PC 握手时上报、Remote PC 请求时指定目标
+    # 作为 deviceId 查询参数上报，远程通过 /d/<relay_name>/mcp 访问
     relay_local_url: str = "http://127.0.0.1:3456/mcp"  # 本地 FastMCP 服务
     relay_local_token: str = ""  # 本地服务 X-MCP-Token（空 = 不鉴权）
 

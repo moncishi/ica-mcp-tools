@@ -54,24 +54,24 @@ Shutdown 断开所有板卡连接（`disconnect_all_connections()`）并调用�
 - **Connection registry**: Module-level `_connections` dict in `protocol.py`，`find_connection()` 支持完整 ID / 端口名 / 单会话省略；`ssh_connect` 与 `serial_connect` 重连前先同步断开旧会话。
 - **Thread safety**: Each connection uses an `asyncio.Lock`（串口额外配 `_op_lock` / `_op_cancel` 防取消竞态与锁预算超时）。
 
-### 公网中转（`src/mcp_tools/relay_client.py` + Cloudflare Worker）
+### 公网中转（`src/mcp_tools/relay_client.py` + `dc-cloudflare-server`）
 
-跨网访问：Remote PC 与 Test PC 不在同一局域网、双方均无公网 IPv4 时，经公网中转暴露本服务。
+跨网访问：Remote PC 与 Test PC 不在同一局域网、双方均无公网 IPv4 时，通过内置的 `dc-cloudflare-server` 桥接协议经 Cloudflare Worker 暴露本服务。
 
 ```text
-Remote PC (Devin CLI / Copilot)
-        │ MCP over HTTP + SSE（X-API-Key 鉴权）
+Remote AI Client (Gemini / Claude Code / Codex / MCP Inspector)
+        │ MCP Streamable HTTP + OAuth 2.1（/d/<relay_name>/mcp）
         ▼
-Cloudflare Worker /mcp ──► RelayDO ──WebSocket 隧道──► Test PC 主动出站连 /relay
-        │ 整包转发（Worker 不感知 MCP）                    │
-        ▼                                                 ▼
-        └────────────── 响应流式回传 ◄──────────── relay_client.py ──► 本地 FastMCP
+dc-cloudflare-server Worker ──► DeviceRelayDO ──WebSocket 隧道──► Test PC 出站连 /device/connect?deviceId=<relay_name>
+        │ JSON-RPC 中继（900 KB 分片）                             │
+        ▼                                                          ▼
+        └────────────── rpc_response 回传 ◄─────────────── relay_client.py ──► 本地 FastMCP
 ```
 
-- **Worker 不感知 MCP 协议**：`/mcp` 的 HTTP 请求（方法/路径/头/base64 body）整包经 WS 隧道转发，响应（含 SSE 流）分块回传。工具列表、会话、协议升级都由 Test PC 本地服务决定——Worker 永远不用随工具集改动。源码在 `thirdparty/worker/`（随仓库维护）：`relay.ts`（RelayDO：WS 持有 + HTTP 隧道 + SSE 空闲 15s 注入 `:\n\n` keep-alive + 单请求 600s 超时）、`index.ts`（`/relay` 与 `/mcp`；`/mcp` X-API-Key 鉴权，**X-TestPC 头路由到对应 Test PC 的 DO 实例**——多台 Test PC 按名隔离；`X-Client-ID` 透传给 Test PC）。
-- **隧道协议**（JSON over WS）：Worker→Test PC `http_request{id,method,path,headers,body(base64)}`；Test PC→Worker `http_response_start{status,headers}` + `http_chunk{data(base64),≤64KB}`×N + `http_end{error|null}`；双向 `ping/pong` 心跳。
-- **`relay_client.py`**：独立 asyncio 客户端（`python -m mcp_tools.relay_client`），断线指数退避重连（1s→60s 封顶，健康会话后重置）；本地转发用 httpx 流式（不设读超时，由 Worker 600s 隧道超时兜底）；回传头只保留 `content-type`/`mcp-session-id` 白名单。`config.relay_enabled` 时 `server.py` lifespan 自动后台启动，随服务启停。
-- **配置**（`AppConfig`）：`relay_enabled` / `relay_worker_url`（`wss://<worker>/relay`）/ `relay_token`（Test PC 接入）/ `relay_name`（本机身份，空 = `default`，多台 Test PC 每台唯一）/ `relay_local_url`（默认本机 `/mcp`）/ `relay_local_token`（本地服务鉴权，空=无）。
+- **网关侧（`dc-cloudflare-server`）**：负责 OAuth 2.1（DCR / CIMD / 静态客户端 + PKCE `S256` + 管理密码 + TOTP）、Streamable HTTP/SSE 封装以及按 `deviceId` 隔离的 `DeviceRelayDO`（多台 Test PC 独立路由，空闲纯文本 `"ping"`/`"pong"` 不唤醒 DO）。
+- **隧道协议**（JSON over WS）：建连后上报 `hello{deviceId,bridgeVersion,serverInfo,capabilities}`；Worker→Test PC `rpc_request{reqId,method,params,meta}` / `rpc_cancel` / `otp_challenge`；Test PC→Worker `rpc_response{reqId,result|error}` / `otp_ack`；单帧超 900 KB 自动按 820 KB `chunk` 拆包与重组。
+- **`relay_client.py`**：独立 asyncio 桥接客户端（`python -m mcp_tools.relay_client`），断线指数退避重连（1s→30s，被同 `deviceId` 实例顶替 `4001` 时退避 30s）；本地转发用 `httpx` POST JSON-RPC 到 `relay_local_url`（同时解析 JSON 与 SSE 响应，透传 `X-MCP-Token` 与 `X-Client-ID`）。`config.relay_enabled` 时 `server.py` lifespan 自动后台启动，随服务/GUI 一键启停。
+- **配置**（`AppConfig`）：`relay_enabled` / `relay_worker_url`（`wss://<worker>/device/connect`）/ `relay_token`（设备 Token）/ `relay_name`（设备 ID，空 = `default`，多台 Test PC 每台唯一）/ `relay_local_url`（默认本机 `/mcp`）/ `relay_local_token`（本地服务鉴权，空=无）。
 
 ### CLI 客户端 (`src/mcp_tools/mcp_board.py`)
 

@@ -73,7 +73,7 @@ FORM_FIELDS: tuple[tuple[str, str], ...] = (
     ("poe_user", "PoE 用户名"),
     ("poe_password", "PoE 密码"),
     ("relay_enabled", "公网中转 (启用/禁用)"),
-    ("relay_worker_url", "中转 Worker 地址 (wss://…/relay)"),
+    ("relay_worker_url", "中转 Worker 地址 (wss://…/device/connect)"),
     ("relay_token", "中转接入 token"),
     ("relay_name", "本机身份名 (多台时唯一，留空=default)"),
 )

@@ -41,7 +41,7 @@
 
 ### 鉴权
 
-配置 `token` 非空时，MCP 客户端连接需携带 `X-MCP-Token`；留空则不鉴权。公网中继另用 `X-API-Key`，见[服务端与客户端配置](#服务端与客户端配置)的[三把 token 的分工](#三把-token-的分工)。
+配置 `token` 非空时，局域网直连客户端需携带 `X-MCP-Token`；留空则不鉴权。公网桥接走 `dc-cloudflare-server` 的 OAuth 2.1 门禁，见[服务端与客户端配置](#服务端与客户端配置)。
 
 ### 参数名拼错时
 
@@ -137,81 +137,48 @@ devin mcp add ica-mcp http://192.168.1.10:3456/mcp -H "X-MCP-Token: <token>"
 
 ### 公网中继（跨网访问）
 
-Remote PC 与 Test PC 不同网、都没有公网 IP 时，走 Cloudflare Worker 中转。Test PC 主动出站连 Worker，无需端口映射。
+Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-cloudflare-server` 桥接协议主动出站连 Cloudflare Worker（无需端口映射，也无需额外安装 Node Bridge）。
 
 **Test PC 侧**配置（本机 `config/mcp-server.config.json`，真实 token 不写入入库的 demo 文件）：
 
 ```json
 {
   "relay_enabled": true,
-  "relay_worker_url": "wss://relay.monci.top/relay",
-  "relay_token": "<与 Worker RELAY_TOKEN 一致>",
+  "relay_worker_url": "wss://dc.monci.top/device/connect",
+  "relay_token": "<与 Worker DEVICE_TOKENS_JSON[relay_name] 或 DEVICE_TOKEN 一致>",
   "relay_name": "a003721",
   "relay_local_url": "http://127.0.0.1:3456/mcp",
   "relay_local_token": ""
 }
 ```
 
-- `relay_name`：本机身份名，仅 `A-Za-z0-9_-`，空 = `default`；多台 Test PC 时**每台唯一**。
-- `relay_local_token`：本地服务 `token` 非空时填同一个值，空则留空。
-- `relay_enabled: true` 时 `python -m mcp_tools.server` 会自动后台连接；也可独立运行 `python -m mcp_tools.relay_client`。日志出现 `connected: wss://…/relay` 即接入成功。
+- `relay_name`：本机设备 ID（作为 `?deviceId=<relay_name>` 上报，仅 `A-Za-z0-9_-`，空 = `default`）；多台 Test PC 时**每台唯一**。
+- `relay_local_token`：本地服务 `token` 非空时填同一个值，空则留空（在 GUI 中保存配置时会自动与本地 `port`/`token` 联动同步）。
+- `relay_enabled: true` 时 `python -m mcp_tools.server`（或 GUI 一键启动）会自动在后台连接；也可独立运行 `python -m mcp_tools.relay_client`。日志出现 `Bridge connected: wss://…/device/connect?deviceId=…` 即接入成功。
 
-**Remote PC 侧**客户端：URL 换成 `https://relay.monci.top/mcp`，用 `X-API-Key` 鉴权，`X-TestPC` 选择目标 Test PC（必须与 `relay_name` 完全一致）：
+**Remote PC 侧**客户端（支持 MCP Streamable HTTP + OAuth 2.1，如 Gemini / Claude Code / Codex / MCP Inspector）：
 
-```json
-{
-  "mcpServers": {
-    "ica-mcp-a003721": {
-      "type": "http",
-      "url": "https://relay.monci.top/mcp",
-      "headers": {
-        "X-API-Key": "<与 Worker MCP_API_KEY 一致>",
-        "X-TestPC": "a003721",
-        "X-Client-ID": "dev-laptop-01"
-      }
-    }
-  }
-}
-```
-
-`X-Client-ID` 可选，用于 Test PC 日志区分「谁在操作」。目标 Test PC 未连上时 Worker 返回 `503 {"error":"relay offline: Test PC 未连接"}`，重连后自动恢复。
+- 目标 URL：`https://dc.monci.top/d/<relay_name>/mcp`（若 `relay_name` 为空则用 `https://dc.monci.top/mcp`）。
+- 首次连接触发 OAuth 2.1 授权页，输入 Worker 配置的管理密码与 TOTP 动态码即可；桥接层会自动把 OAuth `clientId` 写入本地 `X-Client-ID` 供日志审计。
+- 健康检查：`curl "https://dc.monci.top/health?deviceId=a003721"`，返回 `"bridgeOnline": true` 表示该 Test PC 在线。
 
 ### 鉴权速查
 
-| 场景 | 端点 | 鉴权头 | 值的来源 |
-|------|------|--------|----------|
+| 场景 | 端点 | 鉴权方式 | 值的来源 |
+|------|------|----------|----------|
 | 局域网直连 | `http://<host>:3456/mcp` | `X-MCP-Token`（`token` 非空时） | 本机 config 的 `token` |
-| 公网中继（Remote PC → Worker） | `https://relay.monci.top/mcp` | `X-API-Key` + `X-TestPC` | Worker secret `MCP_API_KEY` |
-| 中继接入（Test PC → Worker） | `wss://relay.monci.top/relay` | `Authorization: Bearer <relay_token>` | Worker secret `RELAY_TOKEN` |
-
-### 三把 token 的分工
-
-Worker 侧有两个**互不通用**的密钥，本机还有一个本地鉴权 token。按「谁持有」记，别按名字记：
-
-| 值（示例） | 名称 | 持有者 | 填在哪 |
-|------------|------|--------|--------|
-| `<RELAY_TOKEN 示例>` | `RELAY_TOKEN` | Test PC 自己 | 本机 config 的 `relay_token`（GUI「中转接入 token」） |
-| `<MCP_API_KEY 示例>` | `MCP_API_KEY` | Remote PC 的 MCP 客户端 | 客户端 `X-API-Key` 头 |
-| （自定义） | 本地服务 token | 局域网直连客户端 | 本机 config 的 `token` ↔ 客户端 `X-MCP-Token` 头 |
-
-**关键：`/relay` 与 `/mcp` 的鉴权各自独立**（`src/index.ts:49`、`src/index.ts:62`）。`/mcp` 的鉴权与 `X-TestPC` 无关——先过 key 校验，再按 `X-TestPC` 路由。所以报 401 只能说明 key 不对，不要往 `relay_name` 上找。
-
-**规格与来历**：
-
-- 两把 Worker 密钥都是 32 字符 URL-safe base64（解出来 24 字节随机数），无内置语义，属随机生成的共享密钥。
-- 下发方式为 Cloudflare secret（`wrangler secret put MCP_API_KEY` / `wrangler secret put RELAY_TOKEN`），线上值只存在于 Cloudflare；本地开发副本在 `thirdparty/worker/.dev.vars`（已 gitignore，不入库）。
-- 生成方式无脚本约束：`python -c "import secrets;print(secrets.token_urlsafe(24))"` 或由 wrangler 交互输入即可。
-- **`thirdparty/worker/.dev.vars`、`node_modules/` 与 `.wrangler/` 未入库**（Worker 源码随仓库维护，详见 `.gitignore` 与 [docs/architecture.md](docs/architecture.md)），因此这些 key 没有任何 git 历史。一旦丢失只能去 Cloudflare 重设，且所有客户端配置需同步更新。
+| 公网访问（Remote PC → Worker） | `https://dc.monci.top/d/<relay_name>/mcp` | OAuth 2.1（PKCE `S256` + 管理密码 + TOTP） | Worker secrets `ADMIN_PASSWORD_HASH` / `TOTP_SECRET` |
+| 设备桥接（Test PC → Worker） | `wss://dc.monci.top/device/connect?deviceId=<relay_name>` | `Authorization: Bearer <relay_token>` | Worker secret `DEVICE_TOKENS_JSON` 或 `DEVICE_TOKEN` |
 
 ### 连接错误定位
 
 | 现象 | 原因 | 处理 |
 |------|------|------|
-| `401 Unauthorized`（含 `SSE fallback also failed … 401`） | `X-API-Key` 不是 `MCP_API_KEY`；最常见是误填了 `RELAY_TOKEN`。客户端先试 Streamable HTTP、失败再回退 SSE，两条路径都 401，说明与传输方式无关，纯粹是 key 错 | 换成 `MCP_API_KEY`；`X-TestPC` 保持原值即可 |
-| `503 {"error":"relay offline: Test PC 未连接"}` | `X-TestPC` 与目标 Test PC 的 `relay_name` 不一致，或该 PC 未连上 Worker | 核对 `relay_name`（仅 `A-Za-z0-9_-`，大小写敏感）；看 Test PC 日志有无 `connected: wss://…/relay` |
+| `401 Unauthorized`（公网 `/mcp` 或 `/d/<id>/mcp`） | 未完成 OAuth 授权或 Access Token 已过期/被吊销 | 在客户端重新触发 OAuth 登录授权 |
+| Bridge 日志报 `401` 连不上 `/device/connect` | `relay_token` 与 Worker 的 `DEVICE_TOKENS_JSON[relay_name]` / `DEVICE_TOKEN` 不一致 | 核对 Cloudflare Worker Secrets 与本机 `relay_token` |
+| 工具调用返回 `-32001`（Bridge offline） | 对应 `deviceId` 的 Test PC 未连上 Worker，或 `relay_name` 拼写不一致 | 查 `https://dc.monci.top/health?deviceId=<relay_name>`，确认 `bridgeOnline: true` |
 | `{"error":"unauthorized"}`（局域网） | 未带或带错 `X-MCP-Token`，而 config 的 `token` 非空 | 客户端头与 config `token` 保持一致 |
 | 连上但工具不全 | 插件未加载（如 `sc_board` 那 5 个工具） | 检查 `plugin_scan_path` 与启动日志的 plugin registered 行 |
-
 ---
 
 ## 环境自发现（host_status）

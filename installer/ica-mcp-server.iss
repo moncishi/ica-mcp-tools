@@ -76,7 +76,7 @@ Type: files; Name: "{app}\ica-mcp-gui.exe"
 { ---------- 公网中转：内置接入参数 ----------
   这两个值绝不硬编码在本文件里（本文件入库）。编译时用 /D 注入：
 
-    ISCC.exe /DRelayWorkerUrl="wss://relay.example.com/relay" ^
+    ISCC.exe /DRelayWorkerUrl="wss://dc.monci.top/device/connect" ^
              /DRelayToken="<real token>" installer\ica-mcp-server.iss
 
   未注入时退回占位符，安装出来的 config 里就是空 relay 配置，不会把

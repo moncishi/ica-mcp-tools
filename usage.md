@@ -129,8 +129,8 @@ serial_disconnect(connection_id="COM3")
 | `poe_password` | string | `""` | PoE 交换机登录密码（本地填写；服务端自动执行 `securityEncode` 混淆） |
 | `poe_ports` | array | `[]` | 1–4 口与板卡串口/IP 映射：`[{"port": 1, "serial": "COM3", "ip": "192.168.1.10"}]` |
 | `relay_enabled` | bool | false | 是否后台运行公网中转客户端（`server.py` 启动时自动连接） |
-| `relay_worker_url` | string | `""` | Worker 的 `/relay` WebSocket 地址（如 `wss://relay.monci.top/relay`） |
-| `relay_token` | string | `""` | Test PC 接入 Worker 的 token（与 Worker 的 `RELAY_TOKEN` 一致） |
+| `relay_worker_url` | string | `""` | `dc-cloudflare-server` Worker 的 WebSocket 地址（如 `wss://dc.monci.top/device/connect`） |
+| `relay_token` | string | `""` | Test PC 接入 Worker 的设备 token（与 Worker 的 `DEVICE_TOKENS_JSON` 或 `DEVICE_TOKEN` 一致） |
 | `relay_name` | string | `""` | 本机身份名（仅 `A-Za-z0-9_-`，空 = `default`）；多台 Test PC 时每台唯一 |
 | `relay_local_url` | string | `http://127.0.0.1:3456/mcp` | 被中转的本地 FastMCP 地址 |
 | `relay_local_token` | string | `""` | 本地服务 `X-MCP-Token`（`token` 为空时无需设置） |
@@ -143,14 +143,14 @@ serial_disconnect(connection_id="COM3")
 
 Remote PC 与 Test PC 不在同一局域网、双方都没有公网 IPv4 时，通过 Cloudflare Worker 中转访问 MCP 服务。Test PC 主动出站连 Worker 的 WebSocket，因此无需端口映射；Worker 不感知 MCP 协议，工具列表由 Test PC 本地服务决定。
 
-配置字段、Test PC 接入、Remote PC 客户端写法、三把 token 的分工与 401/503 定位，全部见 [MCP-TOOLS.md 的「服务端与客户端配置」](MCP-TOOLS.md#服务端与客户端配置)。常用命令：
+配置字段、Test PC 接入、Remote PC 客户端写法与错误定位，全部见 [MCP-TOOLS.md 的「服务端与客户端配置」](MCP-TOOLS.md#服务端与客户端配置)。常用命令：
 
 ```powershell
 # Test PC 侧：relay_enabled=true 时 server 启动会自动后台连接；也可独立运行
 .\winvenv\Scripts\python -m mcp_tools.relay_client
 ```
 
-日志出现 `connected: <worker_url>` 即接入成功，断线自动指数退避重连（1s→60s）。架构原理见 [docs/architecture.md](docs/architecture.md) 的公网中转节。
+日志出现 `Bridge connected: <worker_url>?deviceId=…` 即接入成功，断线自动指数退避重连（1s→30s）。架构原理见 [docs/architecture.md](docs/architecture.md) 的公网中转节。
 
 ## 5. 测试
 
@@ -184,6 +184,6 @@ httpx.ConnectError
 
 ### 6.3 请求返回 401
 
-**原因**：服务端 `config.token` 非空，但请求未携带（或携带了错误的）`X-MCP-Token` 头。公网中继下报 401 则是 `X-API-Key` 不对（不是 `X-MCP-Token`）。
+**原因**：局域网直连时服务端 `config.token` 非空但未携带正确的 `X-MCP-Token` 头；公网桥接下报 401 则是 OAuth Access Token 缺失/过期（或 Bridge 侧 `relay_token` 配置错误）。
 
 **解决**：设置环境变量 `MCP_TOKEN=<token>`（`mcp_board.py` 会自动带上），MCP 客户端配置中添加同名请求头，并核对配置文件里的 `token`。401/503 的完整定位表见 [MCP-TOOLS.md 的「连接错误定位」](MCP-TOOLS.md#连接错误定位)。

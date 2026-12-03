@@ -43,7 +43,7 @@ python -m mcp_tools.relay_client --config X.json
 ## 使用约定
 
 - 单实例：一台电脑只运行一个服务（重复启动被端口检测拒绝，见 usage.md §1.3）。
-- 多 Test PC：每台 Test PC 配唯一 `relay_name`，Remote PC 用 `X-TestPC` 请求头选择目标（缺省 `default`）；`X-Client-ID` 声明客户端身份（Worker 透传，Test PC 日志可见谁在操作）。见 MCP-TOOLS.md「服务端与客户端配置」。
+- 多 Test PC：每台 Test PC 配唯一 `relay_name`（作为 `dc-cloudflare-server` 的 `deviceId`，缺省 `default`），Remote PC 通过 `https://<worker>/d/<relay_name>/mcp` + OAuth 2.1 接入；桥接层自动将 OAuth `clientId` 映射为 `X-Client-ID` 透传给本地日志。见 MCP-TOOLS.md「服务端与客户端配置」。
 - 连接状态全局共享（无客户端归属）：同一时刻只从一个入口操作串口/SSH 会话。
 
 ## 打包注意事项

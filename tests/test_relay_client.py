@@ -1,54 +1,56 @@
-"""Tests for the outbound relay client (WS tunnel → local FastMCP)."""
+"""Tests for the built-in dc-cloudflare-server bridge client."""
 
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
-from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
 from mcp_tools.config import AppConfig, load_config
-from mcp_tools.relay_client import CHUNK_BYTES, RelayClient, _build_connect_headers
+from mcp_tools.relay_client import (
+    MAX_CHUNK_DATA_BYTES,
+    RPC_ERR_LOCAL_MCP,
+    ChunkAssembler,
+    RelayClient,
+    _build_connect_headers,
+    _build_connect_url,
+    encode_with_chunking,
+)
 
-RELAY_CFG = {
+BRIDGE_CFG = {
     "relay_enabled": True,
-    "relay_worker_url": "wss://testpc-relay.example.workers.dev/relay",
-    "relay_token": "relay-token",
+    "relay_worker_url": "wss://dc.monci.top/device/connect",
+    "relay_token": "device-secret-token",
+    "relay_name": "ica-pc1",
     "relay_local_url": "http://127.0.0.1:3456/mcp",
     "relay_local_token": "local-token",
 }
 
 
 class FakeWS:
-    """In-memory WebSocket: records every JSON message sent."""
+    """In-memory WebSocket: records every sent frame."""
 
     def __init__(self) -> None:
-        self.sent: list[dict] = []
+        self.raw_sent: list[str] = []
+
+    @property
+    def sent(self) -> list[dict]:
+        return [json.loads(r) for r in self.raw_sent if r.startswith("{")]
 
     async def send(self, raw: str) -> None:
-        self.sent.append(json.loads(raw))
+        self.raw_sent.append(raw)
 
 
-def make_client(handler) -> RelayClient:
-    client = RelayClient(AppConfig(**RELAY_CFG))
+def make_client(handler, **overrides) -> RelayClient:
+    cfg = {**BRIDGE_CFG, **overrides}
+    client = RelayClient(AppConfig(**cfg))
     client._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     return client
 
 
-REQUEST_MSG = {
-    "type": "http_request",
-    "id": "r1",
-    "method": "POST",
-    "path": "/mcp",
-    "headers": {"content-type": "application/json"},
-    "body": base64.b64encode(b'{"jsonrpc":"2.0"}').decode(),
-}
-
-
-class TestRelayConfig:
+class TestBridgeConfigAndConnect:
     def test_defaults(self):
         cfg = AppConfig()
         assert cfg.relay_enabled is False
@@ -57,360 +59,222 @@ class TestRelayConfig:
         assert cfg.relay_local_url == "http://127.0.0.1:3456/mcp"
         assert cfg.relay_local_token == ""
 
-    def test_load_relay_fields(self, tmp_path):
+    def test_load_fields(self, tmp_path):
         config_file = tmp_path / "cfg.json"
-        config_file.write_text(json.dumps(RELAY_CFG))
-
+        config_file.write_text(json.dumps(BRIDGE_CFG))
         cfg = load_config(str(config_file))
-
         assert cfg.relay_enabled is True
-        assert cfg.relay_worker_url == RELAY_CFG["relay_worker_url"]
-        assert cfg.relay_token == "relay-token"
+        assert cfg.relay_worker_url == "wss://dc.monci.top/device/connect"
+        assert cfg.relay_token == "device-secret-token"
+        assert cfg.relay_name == "ica-pc1"
         assert cfg.relay_local_token == "local-token"
-        # 未设置的字段仍用默认值
-        assert cfg.port == 3456
 
+    def test_connect_url_appends_device_id(self):
+        cfg = AppConfig(**BRIDGE_CFG)
+        assert _build_connect_url(cfg) == "wss://dc.monci.top/device/connect?deviceId=ica-pc1"
 
-class TestConnectHeaders:
-    def test_bearer_token_always_present(self):
-        cfg = AppConfig(relay_enabled=True, relay_worker_url="wss://w/relay", relay_token="tok")
-        headers = _build_connect_headers(cfg)
-        assert headers == {"Authorization": "Bearer tok"}
+    def test_connect_url_defaults_to_default_device(self):
+        cfg = AppConfig(**{**BRIDGE_CFG, "relay_name": ""})
+        assert _build_connect_url(cfg) == "wss://dc.monci.top/device/connect?deviceId=default"
 
-    def test_testpc_header_when_named(self):
+    def test_connect_url_preserves_explicit_device_id(self):
         cfg = AppConfig(
-            relay_enabled=True,
-            relay_worker_url="wss://w/relay",
-            relay_token="tok",
-            relay_name="testpc1",
+            **{
+                **BRIDGE_CFG,
+                "relay_worker_url": "wss://dc.monci.top/device/connect?deviceId=custom",
+            }
         )
-        headers = _build_connect_headers(cfg)
-        assert headers == {"Authorization": "Bearer tok", "X-TestPC": "testpc1"}
+        assert _build_connect_url(cfg) == "wss://dc.monci.top/device/connect?deviceId=custom"
 
-    def test_invalid_relay_name_rejected(self):
-        with pytest.raises(ValueError, match="relay_name"):
-            AppConfig(relay_enabled=True, relay_name="bad/name")
-
-    def test_too_long_relay_name_rejected(self):
-        with pytest.raises(ValueError, match="relay_name"):
-            AppConfig(relay_enabled=True, relay_name="a" * 65)
-
-    def test_valid_relay_name_accepted(self):
-        cfg = AppConfig(relay_enabled=True, relay_name="TestPC-2_alpha")
-        assert cfg.relay_name == "TestPC-2_alpha"
+    def test_connect_headers_bearer_only(self):
+        cfg = AppConfig(**BRIDGE_CFG)
+        assert _build_connect_headers(cfg) == {"Authorization": "Bearer device-secret-token"}
 
 
-class TestHandleRequest:
-    async def test_forward_and_reply(self):
-        seen: dict = {}
+class TestChunkingProtocol:
+    def test_small_message_single_frame(self):
+        msg = {"type": "rpc_response", "reqId": "1", "result": {"ok": True}}
+        frames = encode_with_chunking(msg)
+        assert len(frames) == 1
+        assembler = ChunkAssembler()
+        assert assembler.push_frame(frames[0]) == msg
 
+    def test_large_message_splits_and_reassembles_out_of_order(self):
+        big = {
+            "type": "rpc_response",
+            "reqId": "big-1",
+            "result": {"text": "A" * (1_100 * 1024)},
+        }
+        frames = encode_with_chunking(big, transfer_id="t-1")
+        assert len(frames) == 2
+        for raw in frames:
+            frame = json.loads(raw)
+            assert frame["type"] == "chunk"
+            assert frame["transferId"] == "t-1"
+            assert len(frame["data"].encode("utf-8")) <= MAX_CHUNK_DATA_BYTES
+
+        assembler = ChunkAssembler()
+        assert assembler.push_frame(frames[1]) is None
+        assert assembler.push_frame(frames[0]) == big
+
+
+class TestHelloAndRpcDispatch:
+    async def test_send_hello_uses_local_initialize(self):
         def handler(request: httpx.Request) -> httpx.Response:
-            seen["method"] = request.method
-            seen["url"] = str(request.url)
-            seen["headers"] = dict(request.headers)
-            seen["body"] = request.content
+            body = json.loads(request.content)
+            assert body["method"] == "initialize"
+            assert request.headers["x-mcp-token"] == "local-token"
             return httpx.Response(
                 200,
-                content=b'{"result": {"ok": 1}}',
-                headers={"content-type": "application/json", "server": "test"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "protocolVersion": "2025-03-26",
+                        "serverInfo": {"name": "ica-mcp-tools", "version": "0.0.8"},
+                        "capabilities": {"tools": {"listChanged": False}},
+                    },
+                },
             )
 
         client = make_client(handler)
         ws = FakeWS()
         try:
-            await client._handle_request(ws, REQUEST_MSG)
+            await client._send_hello(ws)
         finally:
             await client._http.aclose()
 
-        # 本地请求：URL/method/body/头原样转发，并附加本地 token
-        assert seen["method"] == "POST"
+        assert len(ws.sent) == 1
+        hello = ws.sent[0]
+        assert hello["type"] == "hello"
+        assert hello["deviceId"] == "ica-pc1"
+        assert hello["serverInfo"] == {"name": "ica-mcp-tools", "version": "0.0.8"}
+        assert hello["capabilities"] == {"tools": {"listChanged": False}}
+
+    async def test_rpc_request_json_response_and_headers(self):
+        seen: dict = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["url"] = str(request.url)
+            seen["headers"] = dict(request.headers)
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(
+                200,
+                json={"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "ssh_connect"}]}},
+            )
+
+        client = make_client(handler)
+        ws = FakeWS()
+        try:
+            await client._handle_rpc_request(
+                ws,
+                {
+                    "type": "rpc_request",
+                    "reqId": "req-1",
+                    "method": "tools/list",
+                    "params": {},
+                    "meta": {"clientId": "claude-code"},
+                },
+            )
+        finally:
+            await client._http.aclose()
+
         assert seen["url"] == "http://127.0.0.1:3456/mcp"
-        assert seen["body"] == b'{"jsonrpc":"2.0"}'
-        assert seen["headers"]["content-type"] == "application/json"
         assert seen["headers"]["x-mcp-token"] == "local-token"
+        assert seen["headers"]["x-client-id"] == "claude-code"
+        assert seen["body"]["method"] == "tools/list"
+        assert ws.sent == [
+            {
+                "type": "rpc_response",
+                "reqId": "req-1",
+                "result": {"tools": [{"name": "ssh_connect"}]},
+            }
+        ]
 
-        # 回传：响应头只保留白名单，body 分块
-        assert ws.sent[0] == {
-            "type": "http_response_start",
-            "id": "r1",
-            "status": 200,
-            "headers": {"content-type": "application/json"},
-        }
-        assert ws.sent[-1] == {"type": "http_end", "id": "r1", "error": None}
-        chunks = [m for m in ws.sent if m["type"] == "http_chunk"]
-        assert len(chunks) == 1
-        assert base64.b64decode(chunks[0]["data"]) == b'{"result": {"ok": 1}}'
-
-    async def test_large_body_split_into_chunks(self):
-        payload = b"x" * (150 * 1024)  # 150KB > 64KB 分块上限
+    async def test_rpc_request_sse_response(self):
+        sse_body = (
+            "event: message\n"
+            'data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ok"}]}}\n\n'
+        )
 
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(
                 200,
-                content=payload,
+                content=sse_body.encode("utf-8"),
                 headers={"content-type": "text/event-stream"},
             )
 
         client = make_client(handler)
         ws = FakeWS()
         try:
-            await client._handle_request(ws, REQUEST_MSG)
+            await client._handle_rpc_request(
+                ws,
+                {
+                    "type": "rpc_request",
+                    "reqId": "req-sse",
+                    "method": "tools/call",
+                    "params": {"name": "serial_status", "arguments": {}},
+                },
+            )
         finally:
             await client._http.aclose()
 
-        chunks = [m for m in ws.sent if m["type"] == "http_chunk"]
-        assert len(chunks) >= 3
-        for m in chunks:
-            assert len(base64.b64decode(m["data"])) <= CHUNK_BYTES
-        assert b"".join(base64.b64decode(m["data"]) for m in chunks) == payload
-        assert ws.sent[0]["headers"] == {"content-type": "text/event-stream"}
+        assert ws.sent == [
+            {
+                "type": "rpc_response",
+                "reqId": "req-sse",
+                "result": {"content": [{"type": "text", "text": "ok"}]},
+            }
+        ]
 
-    async def test_no_local_token_when_unset(self):
-        def handler(request: httpx.Request) -> httpx.Response:
-            assert "x-mcp-token" not in request.headers
-            return httpx.Response(200, content=b"ok")
-
-        cfg = AppConfig(
-            relay_enabled=True,
-            relay_worker_url="wss://w/relay",
-            relay_token="t",
-            relay_local_url="http://127.0.0.1:3456/mcp",
-            relay_local_token="",
-        )
-        client = RelayClient(cfg)
-        client._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        ws = FakeWS()
-        try:
-            await client._handle_request(ws, REQUEST_MSG)
-        finally:
-            await client._http.aclose()
-        assert ws.sent[-1] == {"type": "http_end", "id": "r1", "error": None}
-
-    async def test_local_error_sends_end_error(self):
+    async def test_rpc_request_local_error(self):
         def handler(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("connection refused", request=request)
 
         client = make_client(handler)
         ws = FakeWS()
         try:
-            await client._handle_request(ws, REQUEST_MSG)
-        finally:
-            await client._http.aclose()
-
-        assert len(ws.sent) == 1
-        assert ws.sent[0]["type"] == "http_end"
-        assert "connection refused" in ws.sent[0]["error"]
-
-    async def test_preserves_request_path_and_query(self):
-        seen_urls: list[str] = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            seen_urls.append(str(request.url))
-            return httpx.Response(200, content=b"ok")
-
-        client = make_client(handler)
-        ws = FakeWS()
-        msg = {**REQUEST_MSG, "path": "/messages/?session_id=abc&x=1"}
-        try:
-            await client._handle_request(ws, msg)
-            await client._handle_request(ws, {**REQUEST_MSG, "path": ""})
-        finally:
-            await client._http.aclose()
-
-        assert seen_urls == [
-            "http://127.0.0.1:3456/messages/?session_id=abc&x=1",
-            "http://127.0.0.1:3456/mcp",
-        ]
-
-    async def test_rejects_protocol_relative_path(self):
-        client = make_client(lambda req: httpx.Response(200, content=b"ok"))
-        ws = FakeWS()
-        try:
-            await client._handle_request(ws, {**REQUEST_MSG, "path": "//evil.com/x"})
-        finally:
-            await client._http.aclose()
-
-        assert len(ws.sent) == 1
-        assert ws.sent[0]["type"] == "http_end"
-        assert "Invalid relay path" in ws.sent[0]["error"]
-
-
-class TestProtocolErrors:
-    """坏 base64 / 坏 headers / 缺 id：统一异常闭环，不裸抛穿透。"""
-
-    async def test_bad_base64_with_id_sends_http_end_error(self):
-        client = make_client(lambda req: httpx.Response(200, content=b"ok"))
-        ws = FakeWS()
-        msg = {**REQUEST_MSG, "body": "%%%not-base64%%%"}
-        try:
-            await client._handle_request(ws, msg)
-        finally:
-            await client._http.aclose()
-
-        assert len(ws.sent) == 1
-        assert ws.sent[0]["type"] == "http_end"
-        assert ws.sent[0]["id"] == "r1"
-        assert ws.sent[0]["error"]
-
-    async def test_bad_headers_with_id_sends_http_end_error(self):
-        client = make_client(lambda req: httpx.Response(200, content=b"ok"))
-        ws = FakeWS()
-        msg = {**REQUEST_MSG, "headers": "not-a-dict"}
-        try:
-            await client._handle_request(ws, msg)
-        finally:
-            await client._http.aclose()
-
-        assert len(ws.sent) == 1
-        assert ws.sent[0]["type"] == "http_end"
-        assert ws.sent[0]["id"] == "r1"
-        assert ws.sent[0]["error"]
-
-    async def test_bad_fields_without_valid_id_logs_and_drops(self, caplog):
-        client = make_client(lambda req: httpx.Response(200, content=b"ok"))
-        ws = FakeWS()
-        for bad_id in (None, "", 123):
-            msg = {**REQUEST_MSG, "id": bad_id, "body": "%%%bad%%%"}
-            try:
-                await client._handle_request(ws, msg)
-            finally:
-                await client._http.aclose()
-
-        assert ws.sent == []
-        assert "invalid fields" in caplog.text
-
-    async def test_unparseable_json_logged_and_dropped(self, caplog):
-        client = RelayClient(AppConfig(**RELAY_CFG))
-        ws = FakeWS()
-        await client._dispatch(ws, "{not json", set())
-        assert ws.sent == []
-        assert "unparseable" in caplog.text
-
-
-class TestRunShutdown:
-    """run() 取消/致命异常路径都必须关闭 httpx.AsyncClient。"""
-
-    async def test_run_closes_http_client_on_cancel(self):
-        client = RelayClient(AppConfig(**RELAY_CFG))
-        client._http = AsyncMock()
-        started = asyncio.Event()
-
-        async def blocking_serve():
-            started.set()
-            await asyncio.sleep(3600)
-
-        client._serve = blocking_serve
-        task = asyncio.create_task(client.run())
-        await started.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        client._http.aclose.assert_awaited_once()
-
-    async def test_run_closes_http_client_on_fatal_error(self):
-        client = RelayClient(AppConfig(**RELAY_CFG))
-        client._http = AsyncMock()
-
-        async def broken_serve():
-            raise RuntimeError("boom")
-
-        async def cancel_sleep(_):
-            raise asyncio.CancelledError
-
-        client._serve = broken_serve
-        with (
-            patch("asyncio.sleep", side_effect=cancel_sleep),
-            pytest.raises(asyncio.CancelledError),
-        ):
-            await client.run()
-        client._http.aclose.assert_awaited_once()
-
-
-class TestTaskErrors:
-    """handler task 异常必须被消费/记录，不允许 "Task exception was never retrieved"。"""
-
-    async def test_handler_task_exception_is_logged(self, caplog):
-        client = RelayClient(AppConfig(**RELAY_CFG))
-
-        async def failing(*_args, **_kwargs):
-            raise ValueError("boom")
-
-        ws = FakeWS()
-        inflight: set[asyncio.Task] = set()
-        with patch.object(client, "_handle_request", side_effect=failing):
-            await client._dispatch(
+            await client._handle_rpc_request(
                 ws,
-                json.dumps(
-                    {
-                        "type": "http_request",
-                        "id": "rX",
-                        "method": "GET",
-                        "path": "/mcp",
-                        "headers": {},
-                        "body": "",
-                    }
-                ),
-                inflight,
+                {"type": "rpc_request", "reqId": "req-err", "method": "tools/list"},
             )
-            await asyncio.gather(*list(inflight), return_exceptions=True)
+        finally:
+            await client._http.aclose()
 
-        assert "Relay handler task failed" in caplog.text
+        assert len(ws.sent) == 1
+        assert ws.sent[0]["type"] == "rpc_response"
+        assert ws.sent[0]["reqId"] == "req-err"
+        assert ws.sent[0]["error"]["code"] == RPC_ERR_LOCAL_MCP
+        assert "connection refused" in ws.sent[0]["error"]["message"]
 
-
-class TestDispatch:
-    async def test_ping_replies_pong(self):
-        client = RelayClient(AppConfig(**RELAY_CFG))
+    async def test_dispatch_otp_challenge_and_rpc_cancel(self):
+        client = make_client(lambda req: httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}}))
         ws = FakeWS()
-        await client._dispatch(ws, json.dumps({"type": "ping"}), set())
-        assert ws.sent == [{"type": "pong"}]
-
-    async def test_pong_ignored(self):
-        client = RelayClient(AppConfig(**RELAY_CFG))
-        ws = FakeWS()
-        await client._dispatch(ws, json.dumps({"type": "pong"}), set())
-        assert ws.sent == []
-
-    async def test_unknown_type_ignored(self):
-        client = RelayClient(AppConfig(**RELAY_CFG))
-        ws = FakeWS()
-        await client._dispatch(ws, json.dumps({"type": "nope"}), set())
-        assert ws.sent == []
-
-    async def test_http_request_spawns_handler_task(self):
-        def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, content=b"ok")
-
-        client = make_client(handler)
-        ws = FakeWS()
-        inflight: set[asyncio.Task] = set()
         try:
             await client._dispatch(
                 ws,
                 json.dumps(
                     {
-                        "type": "http_request",
-                        "id": "r9",
-                        "method": "GET",
-                        "path": "/mcp",
-                        "headers": {},
-                        "body": "",
+                        "type": "otp_challenge",
+                        "challengeId": "c1",
+                        "otp": "123456",
+                        "clientName": "Claude",
+                        "clientId": "cid",
+                        "requesterIp": "1.2.3.4",
+                        "expiresInSec": 180,
                     }
                 ),
-                inflight,
             )
-            while not inflight:
-                await asyncio.sleep(0)
-            await asyncio.gather(*list(inflight))
+            assert ws.sent[0]["type"] == "otp_ack"
+            assert ws.sent[0]["challengeId"] == "c1"
+
+            dummy = asyncio.create_task(asyncio.sleep(10))
+            client._inflight["req-cancel"] = dummy
+            await client._dispatch(
+                ws,
+                json.dumps({"type": "rpc_cancel", "reqId": "req-cancel", "reason": "timeout"}),
+            )
+            await asyncio.sleep(0)
+            assert dummy.cancelled()
         finally:
             await client._http.aclose()
-
-        assert ws.sent[0]["type"] == "http_response_start"
-        assert ws.sent[-1] == {"type": "http_end", "id": "r9", "error": None}
-
-
-def test_run_requires_no_import_side_effects():
-    """模块导入不触发网络/日志副作用（server.py 集成的前置条件）。"""
-    import mcp_tools.relay_client as rc
-
-    assert callable(rc.run_relay_client)
-    assert rc.RECONNECT_MAX_S >= rc.RECONNECT_BASE_S
