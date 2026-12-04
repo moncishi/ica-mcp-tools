@@ -40,7 +40,9 @@
   "port": 3456,
   "plugin_scan_path": "./extensions/",
   "token": "",
-  "staging_dir": "D:\\ica-mcp",
+  "project_dir": "",
+  "staging_dir": "D:\\ica-mcp\\files",
+  "readonly_allowed_dirs": [],
   "tftp_backend": "builtin",
   "tftpd32_dir": "D:\\ica-mcp\\tftpd32",
   "server_host": "",
@@ -101,8 +103,8 @@ MCP 客户端配置示例：
 
 | 工具 | 功能 |
 | --- | --- |
-| `host_status` | 枚举串口（零 DTR/RTS 复位风险）、活跃会话、可用 IPv4 网卡、探测出站 `preferred_ip`、`staging_dir` 与启用的 PoE 映射 |
-| `host_list_directory` / `host_read_file` / `host_search_files` / `host_search_content` / `host_file_info` | 宿主机白名单内只读目录浏览、按行/尾部读文本、文件名检索、正则内容检索、元数据与哈希（默认含 `staging_dir`，可在 `readonly_allowed_dirs` 扩展） |
+| `host_status` | 枚举串口（零 DTR/RTS 复位风险）、活跃会话、可用 IPv4 网卡、探测出站 `preferred_ip`、`project_dir`、`staging_dir` 与启用的 PoE 映射 |
+| `host_list_directory` / `host_read_file` / `host_search_files` / `host_search_content` / `host_file_info` | 宿主机白名单内只读目录浏览、按行/尾部读文本、文件名检索、正则内容检索、元数据与哈希（默认根目录为 `project_dir`，未配置时回落 `staging_dir`，可在 `readonly_allowed_dirs` 扩展） |
 | `host_list_processes` | 枚举宿主机只读进程快照（PID / 名称 / 命令行 / 内存 / 状态），支持按名称过滤 |
 
 ### SSH

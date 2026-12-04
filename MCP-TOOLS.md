@@ -210,13 +210,13 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 
 ### host_status
 
-一次性发现当前 Test PC 的串口列表、活跃会话、本机可用 IPv4 网卡及 `staging_dir`（**绝不打开任何串口硬件**，零 DTR/RTS 复位风险）。
+一次性发现当前 Test PC 的串口列表、活跃会话、本机可用 IPv4 网卡、`project_dir` 及 `staging_dir`（**绝不打开任何串口硬件**，零 DTR/RTS 复位风险）。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `target_host` | str | `""` | 可选：目标板卡 IP 或主机名；传入时通过 UDP 路由探测出站 `preferred_ip`（U-Boot `serverip` 参考） |
 
-**返回**：`{"serial_ports": [...], "connections": [...], "network": {"interfaces": [...], "preferred_ip": str | null}, "staging_dir": str, "poe": {"enabled": bool, ...}}`（当配置 `poe_enabled=true` 时，`poe.ports` 返回 `1-4` 口与板卡串口/IP 映射，对应 `serial_ports` 条目附带 `poe_port`/`board_ip`；目标不可达时 `preferred_ip` 为 `null` 并附 `probe_error`，调用本身不报错）。
+**返回**：`{"serial_ports": [...], "connections": [...], "network": {"interfaces": [...], "preferred_ip": str | null}, "project_dir": str, "staging_dir": str, "poe": {"enabled": bool, ...}}`（当配置 `poe_enabled=true` 时，`poe.ports` 返回 `1-4` 口与板卡串口/IP 映射，对应 `serial_ports` 条目附带 `poe_port`/`board_ip`；目标不可达时 `preferred_ip` 为 `null` 并附 `probe_error`，调用本身不报错）。
 
 ---
 
@@ -534,11 +534,11 @@ start 前提：配置中 `tunnel_forwards` 非空（定义端口转发规则）�
 
 ## 宿主机只读工具组（host_readonly）
 
-面向固件核对、大体积串口日志检索与端口占用排查的纯 Python 只读工具集（零写操作、零 Shell 执行、无需 Node.js）。所有文件操作均受 `staging_dir` 与 `readonly_allowed_dirs` 白名单根目录约束。
+面向固件核对、大体积串口日志检索与端口占用排查的纯 Python 只读工具集（零写操作、零 Shell 执行、无需 Node.js）。所有文件操作均受 `project_dir`（若已配置，作为空路径与相对路径的默认根目录）、`staging_dir` 与 `readonly_allowed_dirs` 白名单根目录约束。
 
 | 工具 | 参数 | 说明 |
 |------|------|------|
-| `host_list_directory` | `path=""`, `max_depth=1`, `include_hidden=false`, `max_entries=200` | 列出目录内容（默认 `staging_dir`），返回名称、类型、大小与修改时间 |
+| `host_list_directory` | `path=""`, `max_depth=1`, `include_hidden=false`, `max_entries=200` | 列出目录内容（默认 `project_dir`，未配置时回落 `staging_dir`），返回名称、类型、大小与修改时间 |
 | `host_read_file` | `path`, `offset=1`, `limit=200`, `tail=0` | 读取 UTF-8 文本文件（1-based `offset`+`limit` 或 `tail` 读末尾 N 行，上限 500 行/64 KB，拒绝二进制文件） |
 | `host_search_files` | `pattern`, `path=""`, `max_results=100` | 按通配符（如 `*.bin`、`*serial*.log`）递归查找文件 |
 | `host_search_content` | `query`, `path=""`, `is_regex=false`, `ignore_case=true`, `file_glob="*"`, `context_lines=0`, `max_matches=100` | 按字面量或正则搜索文本内容（自动跳过二进制与 >16 MB 文件，支持前后上下文行） |
