@@ -531,17 +531,22 @@ def test_gui_load_config_data_normalizes_worker_aliases(tmp_path):
 
 
 def test_append_dir_to_list_text_and_project_dir_picker():
+    import os
+
     assert "project_dir" in gui.DIR_PICKER_FIELDS
     assert "staging_dir" in gui.DIR_PICKER_FIELDS
     assert "readonly_allowed_dirs" in gui.DIR_APPEND_FIELDS
 
+    norm_a = os.path.normpath("/tmp/proj_a")
+    norm_b = os.path.normpath("/tmp/proj_b")
+
     out = gui.append_dir_to_list_text("", "/tmp/proj_a")
-    assert out == "/tmp/proj_a"
+    assert out == norm_a
     out = gui.append_dir_to_list_text(out, "/tmp/proj_b")
-    assert out == "/tmp/proj_a, /tmp/proj_b"
+    assert out == f"{norm_a}, {norm_b}"
     # Duplicate ignored
     out = gui.append_dir_to_list_text(out, "/tmp/proj_a")
-    assert out == "/tmp/proj_a, /tmp/proj_b"
+    assert out == f"{norm_a}, {norm_b}"
 
     built = gui.build_config({"project_dir": "/tmp/proj_a", "port": "3456"}, "[]")
     assert built["project_dir"] == "/tmp/proj_a"
