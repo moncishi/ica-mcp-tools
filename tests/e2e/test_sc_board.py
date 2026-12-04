@@ -21,6 +21,7 @@ def cfg(tmp_path):
     previous = config_module.get_config()
     active = AppConfig(
         staging_dir=str(tmp_path),
+        tftp_backend="tftpd32",
         tftpd32_dir=str(tmp_path / "tftpd32"),
         server_host="10.0.0.1",
         server_user="builder",

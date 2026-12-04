@@ -79,12 +79,24 @@ def _probe_udp_port(wrapper: object | None = None, port: int = 69) -> dict:
     }
 
 
+def _resolve_tftpd32_dir(cfg) -> str:
+    """Resolve tftpd32 directory: explicit config value or bundled installer/repo path."""
+    explicit = str(getattr(cfg, "tftpd32_dir", "") or "").strip()
+    if explicit:
+        return explicit
+    root = Path(__file__).resolve().parents[2]
+    for candidate in (root / "tftpd32", root / "thirdparty" / "tftpd32"):
+        if (candidate / "tftpd32.exe").exists():
+            return str(candidate)
+    return str(root / "tftpd32")
+
+
 def _active_tftp_wrapper(cfg) -> TFTPD32Wrapper | None:
-    """Return cached wrapper only if it still targets *cfg.tftpd32_dir*."""
+    """Return cached wrapper only if it still targets resolved *tftpd32_dir*."""
     if _tftp_wrapper is None:
         return None
     if os.path.normcase(str(getattr(_tftp_wrapper, "exe_path", ""))) != os.path.normcase(
-        str(cfg.tftpd32_dir)
+        _resolve_tftpd32_dir(cfg)
     ):
         return None
     return _tftp_wrapper
@@ -207,7 +219,7 @@ def register(mcp: FastMCP) -> None:
         """
         global _tftp_wrapper, _builtin_tftp, _tftp_dir
         cfg = get_config()
-        backend = getattr(cfg, "tftp_backend", "tftpd32")
+        backend = getattr(cfg, "tftp_backend", "builtin")
 
         if backend == "builtin":
             if _tftp_wrapper is not None:
@@ -308,7 +320,7 @@ def register(mcp: FastMCP) -> None:
             await _builtin_tftp.stop()
 
         try:
-            wrapper = TFTPD32Wrapper(cfg.tftpd32_dir)
+            wrapper = TFTPD32Wrapper(_resolve_tftpd32_dir(cfg))
         except FileNotFoundError as exc:
             raise ToolError(str(exc)) from exc
 

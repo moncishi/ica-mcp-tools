@@ -119,7 +119,7 @@ begin
     '本机接入公网中转（无公网 IP 也能被远程访问）');
   RelayEnabledCheck := TNewCheckBox.Create(RelayPage);
   RelayEnabledCheck.Parent := RelayPage.Surface;
-  RelayEnabledCheck.Caption := '启用公网中转';
+  RelayEnabledCheck.Caption := '启用公网桥接';
   RelayEnabledCheck.Checked := True;
   RelayEnabledCheck.Width := RelayPage.SurfaceWidth;
 
@@ -127,7 +127,7 @@ begin
   RelayNameLabel.Parent := RelayPage.Surface;
   RelayNameLabel.Top := RelayEnabledCheck.Top + RelayEnabledCheck.Height + 8;
   RelayNameLabel.Width := RelayPage.SurfaceWidth;
-  RelayNameLabel.Caption := '本机身份名（多台 Test PC 时每台唯一，留空 = default）：';
+  RelayNameLabel.Caption := '设备 ID（多台 Test PC 时每台唯一，留空 = default）：';
 
   RelayNameEdit := TNewEdit.Create(RelayPage);
   RelayNameEdit.Parent := RelayPage.Surface;

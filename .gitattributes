@@ -1,6 +1,6 @@
 # Line-ending policy.
 #
-# The repo is developed on Windows but the Worker (thirdparty/worker) and any
+# The repo is developed on Windows; any
 # Linux/WSL checkout must agree byte-for-byte.  Without this file git falls back
 # to each machine's core.autocrlf, so the same commit produced LF on Linux and
 # CRLF on Windows — which showed up as spurious "LF will be replaced by CRLF"

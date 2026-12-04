@@ -103,7 +103,7 @@ class TestNewFields:
         assert cfg.token == ""
         assert cfg.staging_dir == r"D:\ica-mcp"
         assert "tftpd" in cfg.tftpd32_dir
-        assert cfg.tftp_backend == "tftpd32"
+        assert cfg.tftp_backend == "builtin"
         assert cfg.tftp_port == 69
         assert cfg.poe_enabled is False
         assert cfg.poe_host == ""

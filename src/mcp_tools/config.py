@@ -24,9 +24,9 @@ class AppConfig:
     token: str = ""  # 空 = 不鉴权（仅调试用）
     staging_dir: str = r"D:\ica-mcp"  # 唯一文件交换/暂存目录：固件 + 日志，TFTP 默认服务它
     readonly_allowed_dirs: list[str] = field(default_factory=list)  # 只读宿主机工具额外允许的根目录（默认始终含 staging_dir）
-    tftp_backend: str = "tftpd32"  # TFTP 后端: "builtin" (内置纯Python) | "tftpd32"
+    tftp_backend: str = "builtin"  # TFTP 后端: "builtin" (内置纯Python，默认) | "tftpd32"
     tftp_port: int = 69  # builtin TFTP 监听端口 (默认 UDP/69; 0=系统随机端口)
-    tftpd32_dir: str = r"D:\004.software\tftpd客户服务端"  # tftpd32.exe + Tftpd32.ini
+    tftpd32_dir: str = r"D:\ica-mcp\tftpd32"  # 随安装包自动指向 {app}\tftpd32（留空自动查找内置目录）
     server_host: str = ""  # file_pull / tunnel / ssh_relay_upload 默认源（部署时填）
     server_port: int = 22  # file_pull / tunnel / ssh_relay_upload 默认构建机端口
     server_user: str = ""  # 构建机用户名（部署时填）

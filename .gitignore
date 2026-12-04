@@ -46,10 +46,6 @@ chromadb_data/
 # Config with secrets - keep template, ignore actual
 config/mcp-server.config.json
 
-# Node (thirdparty/worker relay worker)
-thirdparty/worker/node_modules/
-thirdparty/worker/.wrangler/
-thirdparty/worker/.dev.vars
 
 # Developer-local agent/tool configuration — not project source.
 # NOTE: .agents/skills/ and .agents/sort-out.config.txt stay tracked on

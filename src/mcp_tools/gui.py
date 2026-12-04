@@ -86,9 +86,9 @@ FORM_FIELDS: tuple[tuple[str, str], ...] = (
 FIELD_PLACEHOLDERS: dict[str, str] = {
     "port": "默认 3456",
     "token": "留空则局域网直连不鉴权",
-    "staging_dir": r"例如 D:\ica-mcp",
+    "staging_dir": r"随安装包默认 D:\ica-mcp\files",
     "readonly_allowed_dirs": "逗号分隔，留空默认仅含文件交换目录",
-    "tftpd32_dir": r"例如 D:\004.software\tftpd客户服务端",
+    "tftpd32_dir": r"随安装包默认 D:\ica-mcp\tftpd32（留空自动查找内置目录）",
     "server_host": "构建机 IP 或域名",
     "server_user": "SSH 登录用户名",
     "serial_rx_max_mb": "默认 1",
