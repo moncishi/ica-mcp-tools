@@ -510,3 +510,21 @@ def test_build_config_parses_readonly_allowed_dirs_and_tunnel_grouping():
     tunnel_groups = [keys for _, keys in gui.SETTINGS_GROUPS if "relay_enabled" in keys]
     assert len(tunnel_groups) == 1
     assert "reconnect_interval_s" in tunnel_groups[0]
+
+
+def test_gui_load_config_data_normalizes_worker_aliases(tmp_path):
+    cfg_path = tmp_path / "mcp-server.config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "worker_ws_url": "wss://dc.example.com/device/connect",
+                "device_token": "tok-abc",
+                "device_id": "lab01",
+            }
+        ),
+        encoding="utf-8",
+    )
+    raw = gui.load_config_data(cfg_path)
+    assert raw["relay_worker_url"] == "wss://dc.example.com/device/connect"
+    assert raw["relay_token"] == "tok-abc"
+    assert raw["relay_name"] == "lab01"

@@ -79,7 +79,7 @@ dc-cloudflare-server Worker ──► DeviceRelayDO ──WebSocket 隧道──
 
 ### GUI 控制台 (`src/mcp_tools/gui.py` + `run_gui.py`)
 
-Tkinter 控制面板，分 `控制台` / `设置` / `帮助` 三个 tab：`控制台` 专注运行状态（服务/端口/TFTP/隧道/串口/PoE 开关摘要）、启停控制与深色实时日志/交互流视图（切换 `stdout`、`Agent 审计` 与各连接日志，显示最近操作方 `X-Client-ID`）；`设置` tab 按「基础服务与 TFTP / 串口与构建服务器 / PoE 交换机电源控制（含 1-4 口↔串口下拉/IP 映射）/ 公网中转与反向隧道」4 组折叠滚动呈现（保存时自动联动回环 `relay_local_url` 端口与 `relay_local_token`）；Windows 用 `CREATE_NEW_PROCESS_GROUP` + `CTRL_BREAK_EVENT` 优雅停服，超时后 `kill()`；状态探测严格经主线程只读快照 `_runtime_snapshot` 隔离 `StringVar`。纯函数可不依赖 Tk 单测（见 `tests/test_gui.py`）。
+Tkinter 控制面板，分 `控制台` / `设置` / `帮助` 三个 tab：`控制台` 专注运行状态（服务/端口/TFTP/隧道/串口/PoE 开关摘要）、启停控制与深色实时日志/交互流视图（切换 `stdout`、`Agent 审计` 与各连接日志，显示最近操作方 `X-Client-ID`）；`设置` tab 按「基础服务与 TFTP / 串口与构建服务器 / PoE 交换机电源控制（含 1-4 口↔串口下拉/IP 映射）/ 公网桥接 (dc-cloudflare-server) 与反向隧道」4 组折叠滚动呈现（保存时自动联动回环 `relay_local_url` 端口与 `relay_local_token`）；Windows 用 `CREATE_NEW_PROCESS_GROUP` + `CTRL_BREAK_EVENT` 优雅停服，超时后 `kill()`；状态探测严格经主线程只读快照 `_runtime_snapshot` 隔离 `StringVar`。纯函数可不依赖 Tk 单测（见 `tests/test_gui.py`）。
 
 ### Configuration (`src/mcp_tools/config.py`)
 
@@ -91,7 +91,7 @@ Dataclass `AppConfig` loaded from JSON with defaults for all fields（以 UTF-8-
 | `token` | `""` | HTTP 鉴权，空 = 关闭 |
 | `staging_dir` | `D:\ica-mcp` | 唯一交换目录（固件 + 日志，也是 TFTP 根） |
 | `tftpd32_dir` | `D:\004.software\tftpd客户服务端` | `tftpd32.exe` + `Tftpd32.ini` 所在目录 |
-| `server_host` / `server_port` / `server_user` / `server_key_path` | `<build-server-ip>` / `22` / `<username>` / `""` | 构建机地址、端口、用户与可选私钥（`file_pull` / `tunnel` / `ssh_relay_upload` 默认源） |
+| `server_host` / `server_port` / `server_user` / `server_key_path` | `""` / `22` / `""` / `""` | 构建机地址、端口、用户与可选私钥（`file_pull` / `tunnel` / `ssh_relay_upload` 默认源） |
 | `serial_rx_max_mb` / `serial_default_baud` | 1 / 115200 | 串口接收缓冲上限、默认波特率 |
 | `tftp_backend` / `tftp_port` | `"tftpd32"` / `69` | TFTP 后端开关（`"builtin"` 纯 Python 内置 / `"tftpd32"` 外置）与监听端口 |
 | `poe_enabled` / `poe_host` / `poe_user` / `poe_password` / `poe_ports` | `false` / `""` / `"root"` / `""` / `[]` | TP-LINK PoE 交换机开关、登录配置（明文由服务端 `securityEncode` 混淆）及 `1-4` 口↔串口/IP 映射 |

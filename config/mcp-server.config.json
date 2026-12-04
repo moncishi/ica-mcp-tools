@@ -3,9 +3,11 @@
   "plugin_scan_path": "./extensions/",
   "token": "",
   "staging_dir": "D:\\ica-mcp",
+  "readonly_allowed_dirs": [],
+  "tftp_backend": "builtin",
   "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
-  "server_host": "<build-server-ip>",
-  "server_user": "<username>",
+  "server_host": "",
+  "server_user": "",
   "serial_rx_max_mb": 1,
   "serial_default_baud": 115200,
   "tunnel_forwards": [
@@ -29,6 +31,7 @@
   "relay_enabled": false,
   "relay_worker_url": "",
   "relay_token": "",
+  "relay_name": "",
   "relay_local_url": "http://127.0.0.1:3456/mcp",
   "relay_local_token": ""
 }

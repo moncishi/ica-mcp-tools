@@ -211,6 +211,12 @@ def load_config_data(path: Path) -> dict[str, Any]:
         return {}
     if not data.get("staging_dir") and data.get("work_dir"):
         data["staging_dir"] = data["work_dir"]
+    if not data.get("relay_worker_url") and data.get("worker_ws_url"):
+        data["relay_worker_url"] = data["worker_ws_url"]
+    if not data.get("relay_token") and data.get("device_token"):
+        data["relay_token"] = data["device_token"]
+    if not data.get("relay_name") and data.get("device_id"):
+        data["relay_name"] = data["device_id"]
     return data
 
 
@@ -604,8 +610,8 @@ def build_connection_guide(cfg: dict[str, Any] | None = None) -> str:
         "  2. 「设备 ID」(配置键 relay_name) 留空或填 default 时：",
         f"     MCP URL = {origin}/mcp",
         "  3. 「设备 ID」填写了具体设备名 (如 a003721，仅允许字母/数字/_/-) 时：",
-        f"     MCP URL = {origin}/d/<本机身份名>/mcp",
-        "  4. 健康检查固定为：<origin>/health?deviceId=<本机身份名>",
+        f"     MCP URL = {origin}/d/<设备ID>/mcp",
+        "  4. 健康检查固定为：<origin>/health?deviceId=<设备ID>",
         "  5. 设备管理后台固定为：<origin>/admin（可在网页中新增/重置/删除 relay_token）",
         "",
         "【三、OAuth 2.1 客户端接入配置（Gemini / Claude / Codex / MCP Inspector）】",

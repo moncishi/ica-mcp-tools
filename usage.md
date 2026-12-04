@@ -116,9 +116,9 @@ serial_disconnect(connection_id="COM3")
 | `tftp_backend` | string | `"tftpd32"` | TFTP 后端开关：`"builtin"`（纯 Python 内置）或 `"tftpd32"`（外置） |
 | `tftp_port` | int | 69 | 内置 TFTP UDP 监听端口（`0` 为系统随机端口） |
 | `tftpd32_dir` | string | `D:\004.software\tftpd客户服务端` | `tftpd32.exe` 与 `Tftpd32.ini` 所在目录（`tftp_backend="tftpd32"` 时使用） |
-| `server_host` | string | `<build-server-ip>` | `file_pull` / `tunnel` / `ssh_relay_upload` 默认构建服务器主机 |
+| `server_host` | string | `""` | `file_pull` / `tunnel` / `ssh_relay_upload` 默认构建服务器主机 |
 | `server_port` | int | 22 | 构建服务器 SSH 端口 |
-| `server_user` | string | `<username>` | `file_pull` / `tunnel` 默认用户名 |
+| `server_user` | string | `""` | `file_pull` / `tunnel` 默认用户名 |
 | `server_key_path` | string | `""` | 可选：构建服务器 SSH 私钥路径（空 = 密码认证） |
 | `serial_rx_max_mb` | int | 1 | 串口接收缓冲上限（MB，超限丢最老字节） |
 | `serial_default_baud` | int | 115200 | `serial_connect` 未指定波特率时使用 |

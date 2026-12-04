@@ -80,7 +80,7 @@ class AppConfig:
             raise ValueError(
                 f"Invalid reconnect_interval_s: {self.reconnect_interval_s}"
             )
-        # relay_name 严格作为 Header X-TestPC 传给 Worker 做路由标识，
+        # relay_name 作为 deviceId 传给 Worker 做路由与 MCP 服务名标识，
         # 规则与 Worker 侧保持一致（1-64 位 [A-Za-z0-9_-]）。
         if self.relay_name and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.relay_name):
             raise ValueError(

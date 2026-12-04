@@ -199,7 +199,7 @@ def register(mcp: FastMCP) -> None:
         Args:
             action: ``start``, ``stop`` or ``status``.
             directory: TFTP root directory (``start`` only).  Must stay inside
-                the server work dir; empty means the work dir itself.
+                ``staging_dir``; empty means ``staging_dir`` itself.
 
         Returns:
             Status dict including ``running``, ``backend``, ``tftp_dir``,
@@ -452,9 +452,9 @@ def register(mcp: FastMCP) -> None:
         password: str = "",
         local_name: str = "",
     ) -> dict:
-        """Pull a build artifact from the build server into the work dir.
+        """Pull a build artifact from the build server into ``staging_dir``.
 
-        The destination is the work dir, which is also the TFTP root, so a
+        The destination is ``staging_dir``, which is also the TFTP root, so a
         successful pull makes the file reachable for the DUT's U-Boot
         ``tftp`` download.
 
@@ -523,7 +523,7 @@ def register(mcp: FastMCP) -> None:
         offset: int = 0,
         tail_bytes: int = 0,
     ) -> dict:
-        """Read a file from the work dir and return it as base64.
+        """Read a file from ``staging_dir`` and return it as base64 (for binary/firmware transfer; use ``host_read_file`` for UTF-8 text logs/code).
 
         Supports incremental polling via ``offset`` or reading log tails via
         ``tail_bytes``. ``offset`` and ``tail_bytes`` cannot both be > 0.
