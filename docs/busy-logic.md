@@ -20,9 +20,9 @@
    ▼
 Test PC (单实例 MCP 服务 + 本地 GUI 控制台)
    ├── 1. 环境自发现 ──► 枚举可用串口 + 探测本机面向 DUT 的 IP
-   ├── 2. 固件与服务 ──► 从构建机拉取固件到 work_dir + 启动 TFTP / 反向隧道
+   ├── 2. 固件与服务 ──► 从构建机拉取固件到 staging_dir + 启动 TFTP / 反向隧道
    ├── 3. 串口刷机/测试 ──► 进 U-Boot 刷机、在线改波特率、命令测试、交互留档
-   ├── 4. SSH 验证/测试 ──► 进系统后命令测试、持久交互 Shell、work_dir 内文件收发
+   ├── 4. SSH 验证/测试 ──► 进系统后命令测试、持久交互 Shell、staging_dir 内文件收发
    └── 5. 日志与实时监控 ──► 同实例同连接单文件交互归档 + GUI 实时数据流/审计面板
 ```
 
@@ -32,8 +32,8 @@ Test PC (单实例 MCP 服务 + 本地 GUI 控制台)
 | --- | --- |
 | **网络场景** | 以纯本地/内网直连为主；公网中转按需启用，严格通过 Header `X-TestPC`（1–64 位 `[A-Za-z0-9_-]`，空则回落 `default`）路由到目标 Test PC |
 | **服务实例** | 单机单实例（端口探测防重入）；一般情况下同一时刻只有一个 Agent 操作一台 Test PC |
-| **多板卡区分** | 一台 Test PC 可同时接多块同一项目的板卡，按**串口号**与**板卡 IP** 区分；共用同一套构建服务器配置（`server_host`）与 `work_dir` |
-| **安全边界** | 入库 `config/mcp-server.config.json` 仅放占位符；所有文件类工具（含 `ssh_upload`/`ssh_download`、`capture_file`、`file_pull`、`file_get`、`tftp_control`）严格限制在 `work_dir` 内，拒绝 `..` 穿越与外部绝对路径 |
+| **多板卡区分** | 一台 Test PC 可同时接多块同一项目的板卡，按**串口号**与**板卡 IP** 区分；共用同一套构建服务器配置（`server_host`）与 `staging_dir` |
+| **安全边界** | 入库 `config/mcp-server.config.json` 仅放占位符；所有文件类工具（含 `ssh_upload`/`ssh_download`、`capture_file`、`file_pull`、`file_get`、`tftp_control`）严格限制在 `staging_dir` 内，拒绝 `..` 穿越与外部绝对路径 |
 
 ---
 
@@ -43,10 +43,10 @@ Test PC (单实例 MCP 服务 + 本地 GUI 控制台)
 
 ```text
 1. [环境自发现]
-   host_status(target_host=...)    ──► 一次调用拿齐串口列表(无硬件开关)、活跃会话、本机 IP 与 work_dir
+   host_status(target_host=...)    ──► 一次调用拿齐串口列表(无硬件开关)、活跃会话、本机 IP 与 staging_dir
 
 2. [准备固件与 TFTP]
-   file_pull(source_path, ...)     ──► 从构建机拉取固件到 work_dir（原子落盘，校验 sha256）
+   file_pull(source_path, ...)     ──► 从构建机拉取固件到 staging_dir（原子落盘，校验 sha256）
    tftp_control(action="start")    ──► 按 tftp_backend 启动内置或 tftpd32 TFTP 服务，返回目录与本机 IP
    poe_control(action="cycle", …)  ──► 可选：按映射的串口或板卡 IP 断电再上电，配合串口抓 U-Boot 窗口
 
@@ -88,7 +88,7 @@ Test PC (单实例 MCP 服务 + 本地 GUI 控制台)
 - **核心规则**：
   - **串口枚举（零复位风险）**：只做操作系统串口枚举与服务端内存注册表 `_connections` 查询，**绝不调用 `serial.Serial(port)` 打开硬件**，彻底避免触发 DTR/RTS 电平跳变导致开发板复位；
   - **网络探测**：列出 Test PC 活跃网卡 IPv4 地址，过滤回环地址（`127.0.0.0/8`）与链路本地地址（`169.254.0.0/16`）；当传入 `target_host` 时，额外通过 UDP socket 路由探测直接给出面向该目标的精确出站 IP（`preferred_ip`），供 U-Boot `setenv serverip` 使用；
-  - **工作区与会话**：同时返回当前活跃连接列表与 `work_dir`。
+  - **工作区与会话**：同时返回当前活跃连接列表与 `staging_dir`。
   - **探测失败不报错**：`target_host` 无法解析/无路由时，`preferred_ip` 为 `null` 并附 `probe_error` 字符串，其余字段照常返回。
   - **旧工具处理**：`host_status` 上线后**删除** `serial_list_ports`（及同类 `network_info`，若存在），同步更新 `MCP-TOOLS.md`。
 - **返回结构**：
@@ -102,7 +102,7 @@ Test PC (单实例 MCP 服务 + 本地 GUI 控制台)
       "interfaces": [{"name": "Ethernet", "ip": "192.168.1.10"}],
       "preferred_ip": "192.168.1.10"
     },
-    "work_dir": "D:\\ica-mcp",
+    "staging_dir": "D:\\ica-mcp",
     "poe": {"enabled": false}
   }
   ```
@@ -121,7 +121,7 @@ Test PC (单实例 MCP 服务 + 本地 GUI 控制台)
 
 #### （1）构建服务器配置与工具协同
 - **配置扩展**：`AppConfig` 增加 `server_port: int = 22`（解决硬编码 22 端口问题）与可选 `server_key_path: str = ""`（支持免密私钥；未配置或传入密码时走密码认证）。
-- **`file_pull`**：增加 `server_user` 非空校验；继续保持同卷 `.part` 临时文件 + `os.replace()` 原子落盘到 `work_dir`，防止 TFTP 发出半成品固件。
+- **`file_pull`**：增加 `server_user` 非空校验；继续保持同卷 `.part` 临时文件 + `os.replace()` 原子落盘到 `staging_dir`，防止 TFTP 发出半成品固件。
 - **`ssh_relay_upload`**：`source_host`、`source_username` 改为可选参数，未传时默认回退使用 `config.server_host`、`config.server_user`（端口默认回退 `config.server_port`）。
 
 #### （2）TFTP 服务（`tftpd32` + 纯 Python 内置双轨过渡）
@@ -134,7 +134,7 @@ Test PC (单实例 MCP 服务 + 本地 GUI 控制台)
 
 #### （3）日志文件读取 `file_get` 与死代码清理
 - **删除 `file_transfer.py`**：移除未接入 MCP 且效率极低的串口 base64 文件传输模块及其附属接口。
-- **`file_get` 增量/尾部读取**：保留 `work_dir` 边界校验与 `max_bytes` 保护，新增可选 `offset: int = 0` 与 `tail_bytes: int = 0` 参数：
+- **`file_get` 增量/尾部读取**：保留 `staging_dir` 边界校验与 `max_bytes` 保护，新增可选 `offset: int = 0` 与 `tail_bytes: int = 0` 参数：
   - `tail_bytes > 0`：只读取文件末尾 `tail_bytes` 字节（适合刷机/压测大日志排障）；
   - `offset > 0`：从指定偏移继续增量读取（配合返回的 `next_offset` / `total_size` 实现断点续读）。
   - **互斥与边界**：`offset` 与 `tail_bytes` 同时 `> 0` 报参数错误；`offset > total_size`（文件被重建/截断）时从 0 开始读并返回 `reset: true`；单次读取量始终受 `max_bytes` 上限约束，`next_offset = 起始偏移 + 实际读取字节数`。
@@ -192,10 +192,10 @@ Test PC (单实例 MCP 服务 + 本地 GUI 控制台)
    - 默认经唯一完成哨兵识别命令结束并提取 `exit_code`（也支持 `prompt_pattern` 用于交互式 CLI），在关闭前持续保持工作目录（`cd`）、环境变量（`export`）与交互上下文；
    - **P2（已实现）**：交互数据流已同步写入统一交互日志系统（见 3.5）。
 
-#### （2）传输可靠性与 `work_dir` 边界 A
+#### （2）传输可靠性与 `staging_dir` 边界 A
 - **运行时 SFTP → SCP 回退**：`ssh_upload` / `ssh_download` 当 SFTP 通道在传输途中报错（不仅限 `connect()` 阶段）时，关闭损坏 SFTP 句柄并自动回退到传统 SCP 重试。
-- **严格 `work_dir` 边界 A**：
-  - `ssh_upload` 与 `ssh_download` 的 `local_path` 必须通过 `cfg.resolve_in_work_dir()` 校验（拒绝越界绝对路径与 `..` 穿越）；
+- **严格 `staging_dir` 边界 A**：
+  - `ssh_upload` 与 `ssh_download` 的 `local_path` 必须通过 `cfg.resolve_in_staging_dir()` 校验（拒绝越界绝对路径与 `..` 穿越）；
   - 校验通过后，`ssh_download` 自动创建所需父目录，并**严格写入调用方指定的精确 `filepath`**（不额外套临时目录或改写文件名）。
 
 #### （3）连接健壮性与 CLI 对齐
@@ -218,7 +218,7 @@ Test PC (单实例 MCP 服务 + 本地 GUI 控制台)
    - **GUI 状态探测降噪**：GUI 每 2 秒轮询 `tftp_control` / `tunnel_control` 的 `{"action": "status"}` 时携带 `X-Client-ID: _gui_probe`；仅当同时满足该标识、上述只读状态工具且参数严格为 `{"action": "status"}` 时，服务端才跳过 `MCP tool call` INFO 日志与 `<instance>_audit.log` 写入，防止轮询刷屏与冲刷「最近操作方」；其余任意工具或写动作（即使携带同一请求头）仍强制记入日志与审计。
 
 2. **同实例同连接单文件落盘与轮转规则**：
-   - **归档路径**：位于 `work_dir/logs/` 下，每次服务 `lifespan` 启动时生成一次实例标识（`YYYYMMDD_HHMMSS_<pid>`）。
+   - **归档路径**：位于 `staging_dir/logs/` 下，每次服务 `lifespan` 启动时生成一次实例标识（`YYYYMMDD_HHMMSS_<pid>`）。
    - **单文件映射**：在同一个服务实例生命周期内，**同一个连接标识**（归一化 `connection_id`，如 `serial_COM3`、`ssh_192.168.1.1_22`）对应**唯一一份归档日志文件**（例如 `<instance>_serial_COM3.log`），审计流写入 `<instance>_audit.log`。
    - **大小上限轮转**：单文件默认上限 `50 MB`，最多保留 `5` 份历史滚动文件（`.1`–`.5`），防止 921600 高波特率长期刷屏撑爆磁盘。
    - **追加续写**：同一连接在当前服务实例内发生重连、修改波特率（`serial_set_baud`）或交替使用 `ssh_execute` 与持久 Shell 时，均按时间线**追加写入同一份文件**，并写入生命周期分割标记（如 `[SERIAL EVENT] connected / baud=921600 / reconnected / disconnected`）。
@@ -240,5 +240,5 @@ Test PC (单实例 MCP 服务 + 本地 GUI 控制台)
 | 期次 | 范围 | 核心交付目标 |
 | --- | --- | --- |
 | **P0（已落地）** | 阶段一～三 | `host_status`（串口枚举+本机 IP+活跃会话，删除 `serial_list_ports`）、`relay_client` 透传 `path`、`X-Client-ID` 日志行、`lifespan` 退出清理插件资源；构建机 `server_port`/复用配置；`tftpd32` 前置校验/ANSI 编码/真实状态/退出清理；删 `file_transfer.py`、`file_get` 增量读；`serial_expect_send` 不吞输出 + `_skip_echo` 修复 + `serial_execute` 暴露 + `set_baud` 线程安全 + DTR/RTS 控制与重启容忍 |
-| **P1（已落地）** | 阶段四 | SSH 双模式（保留 `ssh_execute` + 新增 `ssh_shell_*` 持久 PTY 会话）；SFTP 失败运行时回退 SCP；`ssh_upload`/`ssh_download` 严格 `work_dir` 边界 A；`private_key` 暴露与死连接清理；`mcp_board.py` CLI 补全与 `isError` 退出码 |
+| **P1（已落地）** | 阶段四 | SSH 双模式（保留 `ssh_execute` + 新增 `ssh_shell_*` 持久 PTY 会话）；SFTP 失败运行时回退 SCP；`ssh_upload`/`ssh_download` 严格 `staging_dir` 边界 A；`private_key` 暴露与死连接清理；`mcp_board.py` CLI 补全与 `isError` 退出码 |
 | **P2（已落地）** | 阶段五 & 交互日志 | 统一交互日志（Serial/SSH/Audit + `X-Client-ID` + 同实例同连接单文件 + 50MB 轮转）；GUI 实时数据流面板、保存配置联动 `relay_local_*`、线程安全修复与优雅停服 |

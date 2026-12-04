@@ -40,7 +40,7 @@
   "port": 3456,
   "plugin_scan_path": "./extensions/",
   "token": "",
-  "work_dir": "D:\\ica-mcp",
+  "staging_dir": "D:\\ica-mcp",
   "tftp_backend": "tftpd32",
   "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
   "server_host": "<build-server-ip>",
@@ -101,7 +101,7 @@ MCP 客户端配置示例：
 
 | 工具 | 功能 |
 | --- | --- |
-| `host_status` | 枚举串口（零 DTR/RTS 复位风险）、活跃会话、可用 IPv4 网卡、探测出站 `preferred_ip`、`work_dir` 与启用的 PoE 映射 |
+| `host_status` | 枚举串口（零 DTR/RTS 复位风险）、活跃会话、可用 IPv4 网卡、探测出站 `preferred_ip`、`staging_dir` 与启用的 PoE 映射 |
 
 ### SSH
 
@@ -111,8 +111,8 @@ MCP 客户端配置示例：
 | `ssh_disconnect` | 关闭 SSH 连接并清理注册表 |
 | `ssh_execute` | 单次隔离 `exec_command` 命令执行，精确返回 `exit_code` 与 `[stderr]` |
 | `ssh_shell_open` / `ssh_shell_exec` / `ssh_shell_send` / `ssh_shell_close` | 持久化 `invoke_shell` 交互 PTY 会话（保持 `cd`/环境变量与交互上下文） |
-| `ssh_upload` | 从 `work_dir` 通过 SFTP 上传文件，运行期 SFTP 失效自动回退 SCP |
-| `ssh_download` | 下载文件至 `work_dir` 精确路径，运行期 SFTP 失效自动回退 SCP |
+| `ssh_upload` | 从 `staging_dir` 通过 SFTP 上传文件，运行期 SFTP 失效自动回退 SCP |
+| `ssh_download` | 下载文件至 `staging_dir` 精确路径，运行期 SFTP 失效自动回退 SCP |
 | `ssh_relay_upload` | 从构建机 / Ubuntu 经 MCP server 中转上传至目标板卡（源端支持配置默认值回退） |
 
 当 MCP 服务运行在 Windows、源文件位于 Ubuntu 时，先连接 ARM，再调用：
@@ -150,13 +150,13 @@ Windows MCP 会通过传统 SCP 将文件拉到临时目录，再通过目标连
 
 | 工具 | 功能 |
 | --- | --- |
-| `file_pull` | 从构建服务器 scp 拉取产物到 `work_dir`（TFTP 根），返回 sha256 |
+| `file_pull` | 从构建服务器 scp 拉取产物到 `staging_dir`（TFTP 根），返回 sha256 |
 | `tftp_control` | start / stop / status 控制 TFTP 服务（支持 `builtin` 纯 Python 与 `tftpd32` 双轨切换） |
 | `poe_control` | 控制与查询 TP-LINK TL-SG2206LP 交换机 `1-4` 口 PoE 上下电/重启与 `1-6` 口速率状态（支持串口/IP 映射定位） |
 | `tunnel_control` | start / stop / status 管理 SSH 反向隧道（DUT 端口映射到服务器 `127.0.0.1`，看门狗自动重连） |
-| `file_get` | 读取 `work_dir` 下文件（串口日志等）并 base64 回传 |
+| `file_get` | 读取 `staging_dir` 下文件（串口日志等）并 base64 回传 |
 
-上述文件类路径参数（含 `ssh_upload` / `ssh_download`、`capture_file`、`tftp_control`、`file_pull`、`file_get`）均严格限制在 `work_dir` 内，拒绝 `..` 穿越与外部绝对路径。
+上述文件类路径参数（含 `ssh_upload` / `ssh_download`、`capture_file`、`tftp_control`、`file_pull`、`file_get`）均严格限制在 `staging_dir` 内，拒绝 `..` 穿越与外部绝对路径。
 
 ## 板卡命令行包装器
 
@@ -210,7 +210,7 @@ def register(mcp: FastMCP) -> None:
 ├── src/mcp_tools/
 │   ├── server.py               # FastMCP 入口与生命周期
 │   ├── gui.py                  # Tkinter 控制台/设置/帮助桌面面板
-│   ├── config.py               # JSON 配置加载与 work_dir 边界校验
+│   ├── config.py               # JSON 配置加载与 staging_dir 边界校验
 │   ├── plugin.py               # 插件发现协议
 │   ├── mcp_board.py            # MCP HTTP 命令行包装器
 │   ├── relay_client.py         # 公网中转客户端（WS 隧道 → 本地 FastMCP）
@@ -232,7 +232,7 @@ def register(mcp: FastMCP) -> None:
 | [testing.md](./testing.md) | 测试体系：怎么跑、怎么写、mock/E2E 约定 | 测试体系与基线 |
 | [code-review-remediation.md](./code-review-remediation.md) | 当前代码审查修复契约：范围、分工、验收清单 | 本轮修复范围与验收条件 |
 | `usage.md`（仓库根） | 详细使用指南（快速开始、工具、配置、排障） | 分步骤操作细节 |
-| `MCP-TOOLS.md`（仓库根） | 全部 MCP 工具的参数级参考（连接 ID、work_dir、刷机调用序列） | 工具参数与返回值细节 |
+| `MCP-TOOLS.md`（仓库根） | 全部 MCP 工具的参数级参考（连接 ID、staging_dir、刷机调用序列） | 工具参数与返回值细节 |
 | [py-rewrite-plan.md](./py-rewrite-plan.md) | 历史归档：项目起源实施计划 | 无（只读历史） |
 | [deep-interview-py-rewrite-20260525.md](./deep-interview-py-rewrite-20260525.md) | 历史归档：起源需求访谈纪要 | 无（只读历史） |
 | [langchain-官方文档阅读.docx](./langchain-官方文档阅读.docx) | 外部参考：LangChain 官方文档阅读笔记（与本项目无关） | 无 |

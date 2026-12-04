@@ -224,7 +224,7 @@ def lifespan_factory(config: AppConfig):
     async def lifespan(app: FastMCP) -> AsyncIterator[dict]:
         # ---- startup (blocking, before accepting connections) ----
         logger.info("Starting MCP tool collection on port %d …", config.port)
-        init_interaction_logs(config.work_dir)
+        init_interaction_logs(config.staging_dir)
 
         # Step 1: Register built-in tool sets.
         rb_tools.register(app)

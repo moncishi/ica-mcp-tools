@@ -20,7 +20,7 @@ def cfg(tmp_path):
     """Point the active config at a throw-away work dir."""
     previous = config_module.get_config()
     active = AppConfig(
-        work_dir=str(tmp_path),
+        staging_dir=str(tmp_path),
         tftpd32_dir=str(tmp_path / "tftpd32"),
         server_host="10.0.0.1",
         server_user="builder",
@@ -119,7 +119,7 @@ async def test_tunnel_unknown_action(mcp):
 
 @pytest.mark.asyncio
 async def test_file_get_returns_base64(mcp, cfg):
-    target = Path(cfg.work_dir) / "logs" / "flash.log"
+    target = Path(cfg.staging_dir) / "logs" / "flash.log"
     target.parent.mkdir(parents=True)
     target.write_bytes(b"hello log")
 
@@ -136,7 +136,7 @@ async def test_file_get_rejects_traversal(mcp, cfg, tmp_path):
 
     with pytest.raises(Exception) as exc:
         await mcp.call_tool("file_get", {"filename": "../secret.txt"})
-    assert "escapes work_dir" in str(exc.value)
+    assert "escapes staging_dir" in str(exc.value)
 
 
 @pytest.mark.asyncio
@@ -149,7 +149,7 @@ async def test_file_get_missing_file(mcp, cfg):
 # ---------- file_pull ----------
 
 @pytest.mark.asyncio
-async def test_file_pull_lands_in_work_dir(mcp, cfg, monkeypatch):
+async def test_file_pull_lands_in_staging_dir(mcp, cfg, monkeypatch):
     def _fake_pull(**kwargs):
         Path(kwargs["local_path"]).write_bytes(b"FIRMWARE")
         return 8, "deadbeef", "cafebabe"
@@ -189,7 +189,7 @@ async def test_file_pull_rejects_traversal(mcp, cfg, monkeypatch):
                 "local_name": "../evil.bin",
             },
         )
-    assert "escapes work_dir" in str(exc.value)
+    assert "escapes staging_dir" in str(exc.value)
 
 
 @pytest.mark.asyncio
@@ -210,7 +210,7 @@ async def test_file_pull_failure_leaves_no_partial_file(mcp, cfg, monkeypatch):
             {"source_path": "/home/build/wa7220-g_nand.bin", "password": "pw"},
         )
 
-    assert not (Path(cfg.work_dir) / "wa7220-g_nand.bin").exists()
+    assert not (Path(cfg.staging_dir) / "wa7220-g_nand.bin").exists()
 
 
 # ---------- tftp_control ----------
@@ -223,17 +223,17 @@ async def test_tftp_status_reports_not_running(mcp, cfg, monkeypatch):
 
     payload = result.structured_content
     assert payload["running"] is False
-    assert payload["tftp_dir"] == cfg.work_dir
+    assert payload["tftp_dir"] == cfg.staging_dir
 
 
 @pytest.mark.asyncio
-async def test_tftp_start_uses_work_dir_by_default(mcp, cfg, monkeypatch):
+async def test_tftp_start_uses_staging_dir_by_default(mcp, cfg, monkeypatch):
     monkeypatch.setattr("sc_board.TFTPD32Wrapper", _FakeWrapper)
 
     result = await mcp.call_tool("tftp_control", {"action": "start"})
 
     assert result.structured_content["running"] is True
-    assert _FakeWrapper.started_dir == cfg.work_dir
+    assert _FakeWrapper.started_dir == cfg.staging_dir
 
     result = await mcp.call_tool("tftp_control", {"action": "stop"})
     assert result.structured_content["running"] is False
@@ -247,7 +247,7 @@ async def test_tftp_start_rejects_directory_escape(mcp, cfg, monkeypatch):
         await mcp.call_tool(
             "tftp_control", {"action": "start", "directory": "../elsewhere"}
         )
-    assert "escapes work_dir" in str(exc.value)
+    assert "escapes staging_dir" in str(exc.value)
     assert _FakeWrapper.started_dir == ""
 
 
@@ -273,8 +273,8 @@ async def test_tftp_status_reports_actual_directory_and_restarts_on_mismatch(
         lambda: [{"name": "eth0", "ip": "192.168.10.2"}],
     )
 
-    sub1 = str((Path(cfg.work_dir) / "images").resolve())
-    sub2 = str((Path(cfg.work_dir) / "alt").resolve())
+    sub1 = str((Path(cfg.staging_dir) / "images").resolve())
+    sub2 = str((Path(cfg.staging_dir) / "alt").resolve())
 
     r1 = await mcp.call_tool("tftp_control", {"action": "start", "directory": "images"})
     assert r1.structured_content["tftp_dir"] == sub1
@@ -342,7 +342,7 @@ async def test_file_pull_requires_server_user_and_uses_server_port(
 async def test_file_get_offset_tail_and_reset(mcp, cfg):
     from fastmcp.exceptions import ToolError
 
-    target = Path(cfg.work_dir) / "logs" / "stream.log"
+    target = Path(cfg.staging_dir) / "logs" / "stream.log"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(b"0123456789")
 

@@ -3,10 +3,10 @@
 Tools:
   - ``tftp_control``: start / stop / status the TFTPD32 server
   - ``tunnel_control``: start / stop / status the SSH reverse tunnel
-  - ``file_pull``:    scp a build artifact from the build server into work_dir
-  - ``file_get``:     read a work_dir file (serial logs, results) as base64
+  - ``file_pull``:    scp a build artifact from the build server into staging_dir
+  - ``file_get``:     read a staging_dir file (serial logs, results) as base64
 
-All three resolve their path arguments against ``config.work_dir`` and reject
+All three resolve their path arguments against ``config.staging_dir`` and reject
 anything that escapes it (``..`` traversal, absolute foreign paths).
 """
 
@@ -217,9 +217,9 @@ def register(mcp: FastMCP) -> None:
             if action == "start":
                 try:
                     target = (
-                        str(cfg.resolve_in_work_dir(directory))
+                        str(cfg.resolve_in_staging_dir(directory))
                         if directory
-                        else cfg.work_dir
+                        else cfg.staging_dir
                     )
                 except ValueError as exc:
                     raise ToolError(str(exc)) from exc
@@ -276,7 +276,7 @@ def register(mcp: FastMCP) -> None:
                     "running": False,
                     "backend": "builtin",
                     "port": 0,
-                    "tftp_dir": cfg.work_dir,
+                    "tftp_dir": cfg.staging_dir,
                     **udp_info,
                 }
 
@@ -285,7 +285,7 @@ def register(mcp: FastMCP) -> None:
                 actual_dir = (
                     _builtin_tftp.tftp_dir
                     if (running and _builtin_tftp is not None)
-                    else cfg.work_dir
+                    else cfg.staging_dir
                 )
                 port = (
                     _builtin_tftp.port
@@ -317,9 +317,9 @@ def register(mcp: FastMCP) -> None:
         if action == "start":
             try:
                 target = (
-                    str(cfg.resolve_in_work_dir(directory))
+                    str(cfg.resolve_in_staging_dir(directory))
                     if directory
-                    else cfg.work_dir
+                    else cfg.staging_dir
                 )
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
@@ -365,14 +365,14 @@ def register(mcp: FastMCP) -> None:
             return {
                 "running": await asyncio.to_thread(target_wrapper.is_running),
                 "backend": "tftpd32",
-                "tftp_dir": cfg.work_dir,
+                "tftp_dir": cfg.staging_dir,
                 **udp_info,
             }
 
         if action == "status":
             target_wrapper = active or wrapper
             running = await asyncio.to_thread(target_wrapper.is_running)
-            actual_dir = _tftp_dir if (running and _tftp_dir) else cfg.work_dir
+            actual_dir = _tftp_dir if (running and _tftp_dir) else cfg.staging_dir
             udp_info = await asyncio.to_thread(_probe_udp_port, target_wrapper, 69)
             return {
                 "running": running,
@@ -480,14 +480,14 @@ def register(mcp: FastMCP) -> None:
         if not name:
             raise ToolError(f"Cannot derive a file name from {source_path!r}")
         try:
-            target = cfg.resolve_in_work_dir(name)
+            target = cfg.resolve_in_staging_dir(name)
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
 
         from mcp_tools.tools.remote_board.relay import pull_from_source
 
         # Stage on the same volume as the final target, then atomically
-        # replace it with os.replace.  work_dir is the TFTP root: the final
+        # replace it with os.replace.  staging_dir is the TFTP root: the final
         # name only appears once the download has fully succeeded, so a
         # half-written artifact is never served to the DUT.
         staging = target.parent / f".{target.name}.{uuid4().hex}.part"
@@ -551,12 +551,12 @@ def register(mcp: FastMCP) -> None:
 
         cfg = get_config()
         try:
-            target = cfg.resolve_in_work_dir(filename)
+            target = cfg.resolve_in_staging_dir(filename)
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
 
         if not target.is_file():
-            raise ToolError(f"File not found in work_dir: {filename}")
+            raise ToolError(f"File not found in staging_dir: {filename}")
 
         def _read() -> tuple[bytes, int, int, bool, bool]:
             total_size = target.stat().st_size

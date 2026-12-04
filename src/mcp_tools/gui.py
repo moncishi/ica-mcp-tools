@@ -63,8 +63,8 @@ PROBE_CLIENT_ID = "_gui_probe"
 FORM_FIELDS: tuple[tuple[str, str], ...] = (
     ("port", "端口"),
     ("token", "鉴权 token (空=不鉴权)"),
-    ("work_dir", "文件交换目录"),
-    ("readonly_allowed_dirs", "只读白名单目录 (逗号分隔，默认含 work_dir)"),
+    ("staging_dir", "文件交换目录 (staging_dir)"),
+    ("readonly_allowed_dirs", "只读白名单目录 (逗号分隔，默认含 staging_dir)"),
     ("tftp_backend", "TFTP 后端 (builtin/tftpd32)"),
     ("tftpd32_dir", "tftpd32 目录"),
     ("server_host", "构建服务器"),
@@ -86,7 +86,7 @@ FORM_FIELDS: tuple[tuple[str, str], ...] = (
 SETTINGS_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "基础服务与 TFTP",
-        ("port", "token", "work_dir", "readonly_allowed_dirs", "tftp_backend", "tftpd32_dir"),
+        ("port", "token", "staging_dir", "readonly_allowed_dirs", "tftp_backend", "tftpd32_dir"),
     ),
     (
         "串口与构建服务器",
@@ -159,7 +159,11 @@ def load_config_data(path: Path) -> dict[str, Any]:
         return {}
     with open(path, encoding="utf-8-sig") as fh:
         data = json.load(fh)
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    if not data.get("staging_dir") and data.get("work_dir"):
+        data["staging_dir"] = data["work_dir"]
+    return data
 
 
 def build_poe_ports(rows: dict[int, tuple[str, str]]) -> list[dict[str, Any]]:
@@ -199,6 +203,8 @@ def build_config(
     ``AppConfig`` values.  Unknown keys from *base* are preserved.
     """
     data: dict[str, Any] = dict(base or {})
+    if "staging_dir" in simple:
+        data.pop("work_dir", None)
     for key, raw in simple.items():
         raw = raw.strip() if isinstance(raw, str) else raw
         if key in INT_FIELDS:
@@ -277,14 +283,14 @@ def send_graceful_stop(proc: subprocess.Popen | Any) -> None:
     proc.terminate()
 
 
-def discover_interaction_streams(work_dir: str | Path) -> list[tuple[str, Path]]:
-    """Discover active instance log files under ``<work_dir>/logs``.
+def discover_interaction_streams(staging_dir: str | Path) -> list[tuple[str, Path]]:
+    """Discover active instance log files under ``<staging_dir>/logs``.
 
     Returns ``[(display_label, path), ...]`` with ``Agent 审计`` first when
     present, followed by per-connection interaction logs from the newest
     server instance.
     """
-    logs_dir = Path(work_dir) / "logs"
+    logs_dir = Path(staging_dir) / "logs"
     if not logs_dir.is_dir():
         return []
 
@@ -358,9 +364,9 @@ def read_log_incremental(
 _AUDIT_CLIENT_RE = re.compile(r"\bclient=([^\s]+)")
 
 
-def read_last_client_id(work_dir: str | Path) -> str:
+def read_last_client_id(staging_dir: str | Path) -> str:
     """Return the most recent ``client=<id>`` from the newest audit log."""
-    for label, path in discover_interaction_streams(work_dir):
+    for label, path in discover_interaction_streams(staging_dir):
         if label == "Agent 审计":
             text, _ = read_log_incremental(path, -1, max_bytes=8192)
             for line in reversed(text.splitlines()):
@@ -600,7 +606,7 @@ class ControlPanel:
         self._runtime_snapshot: dict[str, Any] = {
             "port": AppConfig().port,
             "token": "",
-            "work_dir": AppConfig().work_dir,
+            "staging_dir": AppConfig().staging_dir,
             "poe": "未启用",
         }
         self._stdout_history: deque[str] = deque(maxlen=2000)
@@ -1073,10 +1079,10 @@ class ControlPanel:
         entries = getattr(self, "entries", {})
         port = self._current_port() if entries else None
         token = entries["token"].get() if "token" in entries else ""
-        work_dir = (
-            entries["work_dir"].get().strip()
-            if "work_dir" in entries
-            else AppConfig().work_dir
+        staging_dir = (
+            entries["staging_dir"].get().strip()
+            if "staging_dir" in entries
+            else AppConfig().staging_dir
         )
         poe_raw = entries["poe_enabled"].get() if "poe_enabled" in entries else "禁用"
         if poe_raw == "启用":
@@ -1092,18 +1098,18 @@ class ControlPanel:
             self._runtime_snapshot = {
                 "port": port,
                 "token": token,
-                "work_dir": work_dir or AppConfig().work_dir,
+                "staging_dir": staging_dir or AppConfig().staging_dir,
                 "poe": poe_summary,
             }
 
     def _get_runtime_snapshot(self) -> tuple[int | None, str, str]:
         if not hasattr(self, "_runtime_lock"):
-            return self._current_port(), "", AppConfig().work_dir
+            return self._current_port(), "", AppConfig().staging_dir
         with self._runtime_lock:
             return (
                 self._runtime_snapshot.get("port"),
                 self._runtime_snapshot.get("token", ""),
-                self._runtime_snapshot.get("work_dir", AppConfig().work_dir),
+                self._runtime_snapshot.get("staging_dir", AppConfig().staging_dir),
             )
 
     def _get_poe_snapshot(self) -> str:
@@ -1254,7 +1260,7 @@ class ControlPanel:
             service = "已停止"
             if self._alive():
                 service = "运行中"
-            cfg_port, token, work_dir = self._get_runtime_snapshot()
+            cfg_port, token, staging_dir = self._get_runtime_snapshot()
             if cfg_port and (listening := probe_port(cfg_port)):
                 service = "运行中" if self._alive() else "端口被占用?"
 
@@ -1263,8 +1269,8 @@ class ControlPanel:
                 tftp = self._probe_status(cfg_port, token, "tftp_control")
                 tunnel = self._probe_status(cfg_port, token, "tunnel_control")
             ports = list_serial_ports()
-            streams = discover_interaction_streams(work_dir)
-            last_client = read_last_client_id(work_dir)
+            streams = discover_interaction_streams(staging_dir)
+            last_client = read_last_client_id(staging_dir)
             self.status_queue.put({
                 "status": {
                     "service": service,

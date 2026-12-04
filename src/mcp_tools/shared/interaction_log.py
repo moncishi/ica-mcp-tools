@@ -1,6 +1,6 @@
 """Unified per-instance, per-connection interaction and agent audit logger.
 
-Layout under ``<work_dir>/logs/``:
+Layout under ``<staging_dir>/logs/``:
   - One primary file per active server instance + normalized connection ID:
     ``<instance_id>_<normalized_cid>.log`` (e.g. ``20261126_153500_1234_serial_COM3.log``)
   - One audit file per server instance:
@@ -79,14 +79,14 @@ class InteractionLogManager:
 
     def __init__(
         self,
-        work_dir: str | Path = "",
+        staging_dir: str | Path = "",
         *,
         instance_id: str | None = None,
         max_bytes: int = DEFAULT_MAX_LOG_BYTES,
         backup_count: int = DEFAULT_BACKUP_COUNT,
     ) -> None:
         self._lock = threading.Lock()
-        self._work_dir = Path(work_dir) if work_dir else None
+        self._staging_dir = Path(staging_dir) if staging_dir else None
         self._instance_id = instance_id or (
             f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
         )
@@ -106,14 +106,14 @@ class InteractionLogManager:
 
     def configure(
         self,
-        work_dir: str | Path,
+        staging_dir: str | Path,
         *,
         instance_id: str | None = None,
         max_bytes: int | None = None,
         backup_count: int | None = None,
     ) -> None:
         with self._lock:
-            self._work_dir = Path(work_dir) if work_dir else None
+            self._staging_dir = Path(staging_dir) if staging_dir else None
             self._instance_id = instance_id or (
                 f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
             )
@@ -125,9 +125,9 @@ class InteractionLogManager:
             self._last_client_id = "anonymous"
 
     def logs_dir(self) -> Path | None:
-        if self._work_dir is None:
+        if self._staging_dir is None:
             return None
-        return self._work_dir / "logs"
+        return self._staging_dir / "logs"
 
     def connection_log_path(self, connection_id: str) -> Path | None:
         base = self.logs_dir()
@@ -281,7 +281,7 @@ def get_interaction_logger() -> InteractionLogManager:
 
 
 def init_interaction_logs(
-    work_dir: str | Path,
+    staging_dir: str | Path,
     *,
     instance_id: str | None = None,
     max_bytes: int | None = None,
@@ -289,7 +289,7 @@ def init_interaction_logs(
 ) -> InteractionLogManager:
     """Configure the process-wide interaction logger for a server instance."""
     _manager.configure(
-        work_dir,
+        staging_dir,
         instance_id=instance_id,
         max_bytes=max_bytes,
         backup_count=backup_count,

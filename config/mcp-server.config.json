@@ -2,7 +2,7 @@
   "port": 3456,
   "plugin_scan_path": "./extensions/",
   "token": "",
-  "work_dir": "D:\\ica-mcp",
+  "staging_dir": "D:\\ica-mcp",
   "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
   "server_host": "<build-server-ip>",
   "server_user": "<username>",

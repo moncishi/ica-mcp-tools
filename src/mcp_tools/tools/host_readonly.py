@@ -12,7 +12,7 @@ requiring Node.js or exposing shell execution / file writes:
 
 Security boundary:
   All filesystem paths are resolved via ``Path.resolve()`` and must stay
-  within ``work_dir`` or an explicitly configured ``readonly_allowed_dirs``
+  within ``staging_dir`` or an explicitly configured ``readonly_allowed_dirs``
   root.  Binary files are skipped during text reads/searches, and responses
   are bounded in bytes and line counts.
 """
@@ -42,7 +42,7 @@ MAX_HASH_FILE_BYTES = 512 * 1024 * 1024   # 512 MB cap for on-demand hashing
 
 def _allowed_roots(cfg: AppConfig) -> list[Path]:
     """Return deduplicated resolved root directories allowed for read-only access."""
-    raw_dirs: list[str] = [cfg.work_dir]
+    raw_dirs: list[str] = [cfg.staging_dir]
     for item in getattr(cfg, "readonly_allowed_dirs", None) or ():
         s = str(item).strip()
         if s:
@@ -73,8 +73,8 @@ def _is_under_root(candidate: Path, root: Path) -> bool:
 def resolve_readonly_path(raw_path: str, cfg: AppConfig) -> Path:
     """Resolve *raw_path* and verify it falls inside allowed read-only roots.
 
-    Empty *raw_path* maps to ``work_dir``.  Relative paths are resolved
-    against ``work_dir``.  Raises ``ValueError`` when outside allowed roots.
+    Empty *raw_path* maps to ``staging_dir``.  Relative paths are resolved
+    against ``staging_dir``.  Raises ``ValueError`` when outside allowed roots.
     """
     roots = _allowed_roots(cfg)
     base = roots[0]
@@ -492,8 +492,8 @@ def register(mcp: FastMCP) -> None:
     ) -> dict[str, Any]:
         """List files and subdirectories inside allowed read-only directories.
 
-        Defaults to ``work_dir`` when *path* is empty.  Paths must stay within
-        ``work_dir`` or ``readonly_allowed_dirs``.
+        Defaults to ``staging_dir`` when *path* is empty.  Paths must stay within
+        ``staging_dir`` or ``readonly_allowed_dirs``.
         """
         try:
             return await asyncio.to_thread(

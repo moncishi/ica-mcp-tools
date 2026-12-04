@@ -66,7 +66,7 @@ ssh_disconnect(connection_id="ssh://192.168.1.20:22")
 serial_status(port="COM3")
 # → {"port": "COM3", "exists": true, "in_use": false, "error": ""}
 
-# 打开串口（全程日志落盘到 work_dir\logs\flash.log，追加模式）
+# 打开串口（全程日志落盘到 staging_dir\logs\flash.log，追加模式）
 serial_connect(port="COM3", baudrate=115200, capture_file="logs/flash.log")
 # → connection_id: "serial://COM3"
 
@@ -98,7 +98,7 @@ serial_disconnect(connection_id="COM3")
 
 ### 2.3 `sc_board` 插件工具
 
-`tftp_control`、`poe_control`、`tunnel_control`、`file_pull`、`file_get` 的功能与参数详见 [docs/README.md](docs/README.md#文件tftp-与电源控制extensionssc_board-插件) 与 [MCP-TOOLS.md「sc_board 插件工具组」](MCP-TOOLS.md#sc_board-插件工具组)。文件类路径参数都必须落在 `work_dir` 内，`..` 穿越与外部绝对路径会被拒绝；`file_pull` 的 `password` 仅本次调用使用，不落盘。
+`tftp_control`、`poe_control`、`tunnel_control`、`file_pull`、`file_get` 的功能与参数详见 [docs/README.md](docs/README.md#文件tftp-与电源控制extensionssc_board-插件) 与 [MCP-TOOLS.md「sc_board 插件工具组」](MCP-TOOLS.md#sc_board-插件工具组)。文件类路径参数都必须落在 `staging_dir` 内，`..` 穿越与外部绝对路径会被拒绝；`file_pull` 的 `password` 仅本次调用使用，不落盘。
 
 ---
 
@@ -111,8 +111,8 @@ serial_disconnect(connection_id="COM3")
 | `port` | int | 3456 | 服务器监听端口 |
 | `plugin_scan_path` | string | `"./extensions/"` | 插件扫描目录 |
 | `token` | string | `""` | HTTP 鉴权令牌；空 = 不鉴权，请求头用 `X-MCP-Token` |
-| `work_dir` | string | `D:\ica-mcp` | 唯一交换目录：固件、串口日志，也是 TFTP 根目录 |
-| `readonly_allowed_dirs` | array | `[]` | 只读宿主机工具（`host_*`）额外允许访问的根目录列表（默认始终包含 `work_dir`） |
+| `staging_dir` | string | `D:\ica-mcp` | 唯一交换目录：固件、串口日志，也是 TFTP 根目录 |
+| `readonly_allowed_dirs` | array | `[]` | 只读宿主机工具（`host_*`）额外允许访问的根目录列表（默认始终包含 `staging_dir`） |
 | `tftp_backend` | string | `"tftpd32"` | TFTP 后端开关：`"builtin"`（纯 Python 内置）或 `"tftpd32"`（外置） |
 | `tftp_port` | int | 69 | 内置 TFTP UDP 监听端口（`0` 为系统随机端口） |
 | `tftpd32_dir` | string | `D:\004.software\tftpd客户服务端` | `tftpd32.exe` 与 `Tftpd32.ini` 所在目录（`tftp_backend="tftpd32"` 时使用） |

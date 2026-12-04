@@ -101,7 +101,7 @@ class TestNewFields:
     def test_defaults(self):
         cfg = AppConfig()
         assert cfg.token == ""
-        assert cfg.work_dir == r"D:\ica-mcp"
+        assert cfg.staging_dir == r"D:\ica-mcp"
         assert "tftpd" in cfg.tftpd32_dir
         assert cfg.tftp_backend == "tftpd32"
         assert cfg.tftp_port == 69
@@ -169,48 +169,48 @@ class TestNewFields:
 
 
 class TestResolveInWorkDir:
-    def test_relative_name_resolves_under_work_dir(self, tmp_path):
-        cfg = AppConfig(work_dir=str(tmp_path))
+    def test_relative_name_resolves_under_staging_dir(self, tmp_path):
+        cfg = AppConfig(staging_dir=str(tmp_path))
 
-        got = cfg.resolve_in_work_dir("logs/flash.log")
+        got = cfg.resolve_in_staging_dir("logs/flash.log")
 
         expected = (tmp_path / "logs" / "flash.log").resolve()
         assert str(got).lower() == str(expected).lower()
 
     def test_absolute_inside_allowed(self, tmp_path):
-        cfg = AppConfig(work_dir=str(tmp_path))
+        cfg = AppConfig(staging_dir=str(tmp_path))
         inside = tmp_path / "fw.bin"
 
-        got = cfg.resolve_in_work_dir(str(inside))
+        got = cfg.resolve_in_staging_dir(str(inside))
 
         assert str(got).lower() == str(inside.resolve()).lower()
 
     def test_parent_traversal_rejected(self, tmp_path):
-        cfg = AppConfig(work_dir=str(tmp_path))
+        cfg = AppConfig(staging_dir=str(tmp_path))
 
-        with pytest.raises(ValueError, match="escapes work_dir"):
-            cfg.resolve_in_work_dir("../evil.bin")
+        with pytest.raises(ValueError, match="escapes staging_dir"):
+            cfg.resolve_in_staging_dir("../evil.bin")
 
     def test_absolute_outside_rejected(self, tmp_path):
-        cfg = AppConfig(work_dir=str(tmp_path))
+        cfg = AppConfig(staging_dir=str(tmp_path))
         outside = tmp_path.parent / "elsewhere" / "evil.bin"
 
-        with pytest.raises(ValueError, match="escapes work_dir"):
-            cfg.resolve_in_work_dir(str(outside))
+        with pytest.raises(ValueError, match="escapes staging_dir"):
+            cfg.resolve_in_staging_dir(str(outside))
 
     @pytest.mark.skipif(os.name != "nt", reason="drive letters are Windows-only")
     def test_foreign_drive_rejected(self, tmp_path):
-        cfg = AppConfig(work_dir=str(tmp_path))
+        cfg = AppConfig(staging_dir=str(tmp_path))
 
-        with pytest.raises(ValueError, match="escapes work_dir"):
-            cfg.resolve_in_work_dir(r"Z:\other\evil.bin")
+        with pytest.raises(ValueError, match="escapes staging_dir"):
+            cfg.resolve_in_staging_dir(r"Z:\other\evil.bin")
 
     @pytest.mark.skipif(os.name != "nt", reason="case-insensitive FS only")
     def test_case_insensitive_comparison(self, tmp_path):
-        cfg = AppConfig(work_dir=str(tmp_path))
+        cfg = AppConfig(staging_dir=str(tmp_path))
         upper = str(tmp_path).upper() + r"\LOGS\a.log"
 
-        got = cfg.resolve_in_work_dir(upper)
+        got = cfg.resolve_in_staging_dir(upper)
 
         assert str(got).lower().startswith(str(tmp_path.resolve()).lower())
 
@@ -233,3 +233,21 @@ def test_format_server_name_and_unified_aliases(tmp_path):
     assert loaded.relay_token == "tok"
     assert loaded.relay_name == "lab-1"
     assert loaded.mcp_server_name == "Ica-mcp-lab-1"
+
+
+def test_load_config_legacy_work_dir_fallback(tmp_path):
+    import json
+    from mcp_tools.config import load_config
+
+    legacy_file = tmp_path / "legacy.json"
+    legacy_file.write_text(json.dumps({"work_dir": r"D:\old-exchange"}), encoding="utf-8")
+    loaded = load_config(legacy_file)
+    assert loaded.staging_dir == r"D:\old-exchange"
+
+    both_file = tmp_path / "both.json"
+    both_file.write_text(
+        json.dumps({"work_dir": r"D:\old-exchange", "staging_dir": r"D:\new-staging"}),
+        encoding="utf-8",
+    )
+    loaded_both = load_config(both_file)
+    assert loaded_both.staging_dir == r"D:\new-staging"

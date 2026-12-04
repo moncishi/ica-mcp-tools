@@ -487,7 +487,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="protocol")
 
     # ---- host-status ----
-    hs = sub.add_parser("host-status", help="Discover serial ports, IPs, work_dir")
+    hs = sub.add_parser("host-status", help="Discover serial ports, IPs, staging_dir")
     hs.add_argument("--target-host", default="")
     hs.add_argument("--timeout", type=float, default=10.0)
     hs.set_defaults(func=cmd_host_status)
@@ -534,14 +534,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("connection_id")
     p.set_defaults(func=cmd_ssh_shell_close)
 
-    p = ssh_sub.add_parser("upload", help="Upload a file (inside work_dir)")
+    p = ssh_sub.add_parser("upload", help="Upload a file (inside staging_dir)")
     p.add_argument("connection_id")
     p.add_argument("local_path")
     p.add_argument("remote_path")
     p.add_argument("--timeout", type=float, default=60.0)
     p.set_defaults(func=cmd_ssh_upload)
 
-    p = ssh_sub.add_parser("download", help="Download a file (inside work_dir)")
+    p = ssh_sub.add_parser("download", help="Download a file (inside staging_dir)")
     p.add_argument("connection_id")
     p.add_argument("remote_path")
     p.add_argument("local_path")
@@ -639,7 +639,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=600.0)
     p.set_defaults(func=cmd_sc_file_pull)
 
-    p = sc_sub.add_parser("file-get", help="Read file from work_dir")
+    p = sc_sub.add_parser("file-get", help="Read file from staging_dir")
     p.add_argument("filename")
     p.add_argument("--offset", type=int, default=0)
     p.add_argument("--tail-bytes", type=int, default=0)

@@ -22,8 +22,8 @@ class AppConfig:
     port: int = 3456
     plugin_scan_path: str = "./extensions/"
     token: str = ""  # 空 = 不鉴权（仅调试用）
-    work_dir: str = r"D:\ica-mcp"  # 唯一交换目录：固件 + 日志，TFTP 默认服务它
-    readonly_allowed_dirs: list[str] = field(default_factory=list)  # 只读宿主机工具额外允许的根目录（默认始终含 work_dir）
+    staging_dir: str = r"D:\ica-mcp"  # 唯一文件交换/暂存目录：固件 + 日志，TFTP 默认服务它
+    readonly_allowed_dirs: list[str] = field(default_factory=list)  # 只读宿主机工具额外允许的根目录（默认始终含 staging_dir）
     tftp_backend: str = "tftpd32"  # TFTP 后端: "builtin" (内置纯Python) | "tftpd32"
     tftp_port: int = 69  # builtin TFTP 监听端口 (默认 UDP/69; 0=系统随机端口)
     tftpd32_dir: str = r"D:\004.software\tftpd客户服务端"  # tftpd32.exe + Tftpd32.ini
@@ -100,34 +100,34 @@ class AppConfig:
                 raise ValueError(f"Duplicate port in poe_ports: {port}")
             seen_poe_ports.add(port)
 
-    def resolve_in_work_dir(self, name: str) -> Path:
-        """Resolve *name* against ``work_dir`` and reject path traversal.
+    def resolve_in_staging_dir(self, name: str) -> Path:
+        """Resolve *name* against ``staging_dir`` and reject path traversal.
 
-        Relative names are joined onto ``work_dir``; absolute names are
-        accepted only when they stay inside ``work_dir``.  Comparison is
+        Relative names are joined onto ``staging_dir``; absolute names are
+        accepted only when they stay inside ``staging_dir``.  Comparison is
         case-insensitive because Windows filesystems are.
 
         Raises:
-            ValueError: when the path escapes ``work_dir``.
+            ValueError: when the path escapes ``staging_dir``.
         """
         candidate = Path(name)
         if not candidate.is_absolute():
-            candidate = Path(self.work_dir) / candidate
+            candidate = Path(self.staging_dir) / candidate
         # Keep the real resolved path for the return value; ``os.path.normcase``
         # lowercases on Windows, which would silently mangle the name handed
         # back to callers (and to logs) even though it stays resolvable.
         resolved = candidate.resolve()
         # Comparison uses the normalised forms: Windows filesystems are
         # case-insensitive, so ``C:\Work`` and ``c:\work`` are the same root.
-        base_cmp = os.path.normcase(str(Path(self.work_dir).resolve()))
+        base_cmp = os.path.normcase(str(Path(self.staging_dir).resolve()))
         resolved_cmp = os.path.normcase(str(resolved))
 
         try:
             common = os.path.commonpath([base_cmp, resolved_cmp])
-        except ValueError:  # different drives → escapes work_dir
-            raise ValueError(f"Path escapes work_dir: {name}") from None
+        except ValueError:  # different drives → escapes staging_dir
+            raise ValueError(f"Path escapes staging_dir: {name}") from None
         if common != base_cmp:
-            raise ValueError(f"Path escapes work_dir: {name}")
+            raise ValueError(f"Path escapes staging_dir: {name}")
         return resolved
 
 
@@ -179,6 +179,8 @@ def load_config(path: str | None = None) -> AppConfig:
             with open(candidate, encoding="utf-8-sig") as fh:
                 data = json.load(fh)
             if isinstance(data, dict):
+                if not data.get("staging_dir") and data.get("work_dir"):
+                    data["staging_dir"] = data["work_dir"]
                 if not data.get("relay_worker_url") and data.get("worker_ws_url"):
                     data["relay_worker_url"] = data["worker_ws_url"]
                 if not data.get("relay_token") and data.get("device_token"):

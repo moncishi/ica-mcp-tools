@@ -273,11 +273,11 @@ def test_status_loop_uses_snapshot_without_reading_stringvars(tmp_path):
     """_status_loop must never call entries[...].get() from background thread."""
     panel = _make_panel()
     panel._runtime_lock = threading.Lock()
-    panel._runtime_snapshot = {"port": 1, "token": "t", "work_dir": str(tmp_path)}
+    panel._runtime_snapshot = {"port": 1, "token": "t", "staging_dir": str(tmp_path)}
 
     bad_var = MagicMock()
     bad_var.get.side_effect = AssertionError("background thread must not read StringVar")
-    panel.entries = {"port": bad_var, "token": bad_var, "work_dir": bad_var}
+    panel.entries = {"port": bad_var, "token": bad_var, "staging_dir": bad_var}
 
     def _stop_soon(_delay):
         if panel.status_stop.is_set():
@@ -417,3 +417,19 @@ def test_build_settings_creates_tunnel_text_and_poe_port_vars():
     assert hasattr(panel, "tunnel_text")
     assert set(panel.poe_port_vars.keys()) == {1, 2, 3, 4}
     assert set(panel.entries.keys()) == {k for k, _ in gui.FORM_FIELDS}
+
+
+def test_gui_migrates_legacy_work_dir(tmp_path):
+    cfg_path = tmp_path / "mcp-server.config.json"
+    cfg_path.write_text(json.dumps({"work_dir": r"D:\legacy-dir"}), encoding="utf-8")
+
+    raw = gui.load_config_data(cfg_path)
+    assert raw["staging_dir"] == r"D:\legacy-dir"
+
+    built = gui.build_config(
+        {"staging_dir": r"D:\new-staging", "port": "3456"},
+        "[]",
+        base=raw,
+    )
+    assert built["staging_dir"] == r"D:\new-staging"
+    assert "work_dir" not in built

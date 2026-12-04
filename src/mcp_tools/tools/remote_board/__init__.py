@@ -114,7 +114,7 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(name="host_status")
     async def host_status(target_host: str = "") -> dict:
-        """Discover serial ports, active sessions, network IPs and work_dir.
+        """Discover serial ports, active sessions, network IPs and staging_dir.
 
         Never opens any serial port handle (zero DTR/RTS reset risk).
         Optionally probes outbound route IP toward *target_host* via UDP.
@@ -173,7 +173,7 @@ def register(mcp: FastMCP) -> None:
             "serial_ports": ports,
             "connections": active_cids,
             "network": network,
-            "work_dir": cfg.work_dir,
+            "staging_dir": cfg.staging_dir,
             "poe": poe_info,
         }
 
@@ -374,10 +374,10 @@ def register(mcp: FastMCP) -> None:
         local_path: str,
         remote_path: str,
     ) -> str:
-        """Upload a file from ``work_dir`` on the MCP server host.
+        """Upload a file from ``staging_dir`` on the MCP server host.
 
         Uses SFTP with runtime SCP fallback. ``local_path`` must live inside
-        ``config.work_dir`` (relative names resolve against it).
+        ``config.staging_dir`` (relative names resolve against it).
         """
         conn = get_connection(connection_id)
         if conn is None:
@@ -385,7 +385,7 @@ def register(mcp: FastMCP) -> None:
 
         cfg = get_config()
         try:
-            safe_local = cfg.resolve_in_work_dir(local_path)
+            safe_local = cfg.resolve_in_staging_dir(local_path)
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
 
@@ -407,10 +407,10 @@ def register(mcp: FastMCP) -> None:
         remote_path: str,
         local_path: str,
     ) -> str:
-        """Download a remote file to an exact path inside ``work_dir``.
+        """Download a remote file to an exact path inside ``staging_dir``.
 
         Uses SFTP with runtime SCP fallback. ``local_path`` must live inside
-        ``config.work_dir``; missing parent directories are created automatically.
+        ``config.staging_dir``; missing parent directories are created automatically.
         """
         conn = get_connection(connection_id)
         if conn is None:
@@ -418,7 +418,7 @@ def register(mcp: FastMCP) -> None:
 
         cfg = get_config()
         try:
-            safe_local = cfg.resolve_in_work_dir(local_path)
+            safe_local = cfg.resolve_in_staging_dir(local_path)
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
 
@@ -566,7 +566,7 @@ def register(mcp: FastMCP) -> None:
         Args:
             port: Serial port device path (e.g. ``COM3``, ``/dev/ttyUSB0``).
             baudrate: Baud rate; ``0`` uses ``serial_default_baud`` (115200).
-            capture_file: Optional file inside ``work_dir`` that appends the
+            capture_file: Optional file inside ``staging_dir`` that appends the
                 full raw RX stream.
             line_ending: Terminator appended by ``serial_execute`` (or
                 ``serial_expect_send(..., append_line_ending=True)``):
@@ -591,7 +591,7 @@ def register(mcp: FastMCP) -> None:
 
         if capture_file:
             try:
-                capture_file = str(cfg.resolve_in_work_dir(capture_file))
+                capture_file = str(cfg.resolve_in_staging_dir(capture_file))
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
 

@@ -144,7 +144,7 @@ def poe_env(monkeypatch, tmp_path):
     monkeypatch.setattr(sc_board, "run_switch_action", _fast_run)
 
     cfg = AppConfig(
-        work_dir=str(tmp_path),
+        staging_dir=str(tmp_path),
         poe_enabled=True,
         poe_host="192.168.1.100",
         poe_user="root",

@@ -30,9 +30,9 @@
 
 连接由服务端进程统一管理，多次 MCP 调用可复用同一连接。连接不存在或已断开时，工具会返回错误；无法唯一确定连接时，错误信息会列出当前所有候选连接，按候选值重试即可。
 
-### 工作目录（work_dir）
+### 文件交换目录（staging_dir）
 
-所有文件类工具（`ssh_upload` 的本地路径、`capture_file`、`tftp_control` 的 `directory`、`file_pull` 的输出、`file_get` 的读取范围）都限定在配置的 `work_dir` 之内，防止误操作服务器文件系统。默认为安装目录下的 `files`（Windows 安装包为 `D:\ica-mcp\files`）。
+所有文件类工具（`ssh_upload` 的本地路径、`capture_file`、`tftp_control` 的 `directory`、`file_pull` 的输出、`file_get` 的读取范围）都限定在配置的 `staging_dir` 之内，防止误操作服务器文件系统。默认为安装目录下的 `files`（Windows 安装包为 `D:\ica-mcp\files`）。
 
 ### 路径约定
 
@@ -62,7 +62,7 @@
   "port": 3456,
   "plugin_scan_path": "./extensions/",
   "token": "",
-  "work_dir": "D:\\ica-mcp"
+  "staging_dir": "D:\\ica-mcp"
 }
 ```
 
@@ -74,7 +74,7 @@
 | `token` | 非空时**所有** HTTP 请求必须带 `X-MCP-Token: <token>`，否则 401；空 = 不鉴权（仅调试用） |
 | `plugin_scan_path` | 插件目录，决定 `sc_board` 那组工具是否出现 |
 
-> 其余字段（`work_dir`/`tftpd32_dir`/`tunnel_forwards` 等）只影响工具行为，不影响连接。
+> 其余字段（`staging_dir`/`tftpd32_dir`/`tunnel_forwards` 等）只影响工具行为，不影响连接。
 
 **2. 启动**（单实例：一台电脑只跑一个服务）：
 
@@ -210,13 +210,13 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 
 ### host_status
 
-一次性发现当前 Test PC 的串口列表、活跃会话、本机可用 IPv4 网卡及 `work_dir`（**绝不打开任何串口硬件**，零 DTR/RTS 复位风险）。
+一次性发现当前 Test PC 的串口列表、活跃会话、本机可用 IPv4 网卡及 `staging_dir`（**绝不打开任何串口硬件**，零 DTR/RTS 复位风险）。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `target_host` | str | `""` | 可选：目标板卡 IP 或主机名；传入时通过 UDP 路由探测出站 `preferred_ip`（U-Boot `serverip` 参考） |
 
-**返回**：`{"serial_ports": [...], "connections": [...], "network": {"interfaces": [...], "preferred_ip": str | null}, "work_dir": str, "poe": {"enabled": bool, ...}}`（当配置 `poe_enabled=true` 时，`poe.ports` 返回 `1-4` 口与板卡串口/IP 映射，对应 `serial_ports` 条目附带 `poe_port`/`board_ip`；目标不可达时 `preferred_ip` 为 `null` 并附 `probe_error`，调用本身不报错）。
+**返回**：`{"serial_ports": [...], "connections": [...], "network": {"interfaces": [...], "preferred_ip": str | null}, "staging_dir": str, "poe": {"enabled": bool, ...}}`（当配置 `poe_enabled=true` 时，`poe.ports` 返回 `1-4` 口与板卡串口/IP 映射，对应 `serial_ports` 条目附带 `poe_port`/`board_ip`；目标不可达时 `preferred_ip` 为 `null` 并附 `probe_error`，调用本身不报错）。
 
 ---
 
@@ -272,25 +272,25 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 
 ### ssh_upload
 
-从 MCP server 主机 `work_dir` 内上传文件到远程主机（优先 SFTP，运行期 SFTP 异常自动回退 SCP）。
+从 MCP server 主机 `staging_dir` 内上传文件到远程主机（优先 SFTP，运行期 SFTP 异常自动回退 SCP）。
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
 | `connection_id` | str | 活动 SSH 连接 ID |
-| `local_path` | str | server 主机 `work_dir` 内的源文件路径（相对路径按 `work_dir` 解析，拒绝越界） |
+| `local_path` | str | server 主机 `staging_dir` 内的源文件路径（相对路径按 `staging_dir` 解析，拒绝越界） |
 | `remote_path` | str | 远程主机上的目标路径 |
 
 **返回**：成功/失败信息。
 
 ### ssh_download
 
-从远程主机下载文件到 MCP server 主机 `work_dir` 内的指定精确路径（优先 SFTP，运行期 SFTP 异常自动回退 SCP；自动创建缺失父目录）。
+从远程主机下载文件到 MCP server 主机 `staging_dir` 内的指定精确路径（优先 SFTP，运行期 SFTP 异常自动回退 SCP；自动创建缺失父目录）。
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
 | `connection_id` | str | 活动 SSH 连接 ID |
 | `remote_path` | str | 远程主机上的源文件路径 |
-| `local_path` | str | server 主机 `work_dir` 内的精确目标路径（拒绝越界） |
+| `local_path` | str | server 主机 `staging_dir` 内的精确目标路径（拒绝越界） |
 
 **返回**：成功/失败信息。
 
@@ -337,7 +337,7 @@ Remote PC 与 Test PC 不同网、都没有公网 IP 时，通过内置的 `dc-c
 |------|------|--------|------|
 | `port` | str | 必填 | 串口名 |
 | `baudrate` | int | `0` | 波特率；`0` 表示使用配置的默认值（默认 115200） |
-| `capture_file` | str | `""` | 可选：将全部接收数据落盘到 work_dir 内的文件。**追加模式**：重连时传同一路径即续写同一条时间线 |
+| `capture_file` | str | `""` | 可选：将全部接收数据落盘到 staging_dir 内的文件。**追加模式**：重连时传同一路径即续写同一条时间线 |
 | `line_ending` | str | `"\n"` | 连接级默认终止符：`\n` / `\r`（CR-only 控制台，多数 U-Boot 需此值）/ `\r\n`；也接受字面写法 `"\\r"`。`serial_execute` 自动追加此值，`serial_expect_send` 可传 `append_line_ending=true` 启用。**接收数据始终归一为 `\n`** |
 | `dtr` | bool \| null | `null` | 打开串口前预置 DTR 电平（先设后 `open()`），`null` 保持驱动默认 |
 | `rts` | bool \| null | `null` | 打开串口前预置 RTS 电平（先设后 `open()`），`null` 保持驱动默认 |
@@ -456,7 +456,7 @@ sc_board 是通过插件系统动态加载的扩展工具集（位于 `extension
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `action` | str | 必填 | `start` / `stop` / `status` |
-| `directory` | str | `""` | TFTP 根目录（仅 start 有效）；限 work_dir 内；空 = 使用配置的 `tftpd32_dir`/work_dir |
+| `directory` | str | `""` | TFTP 根目录（仅 start 有效）；限 staging_dir 内；空 = 使用配置的 `tftpd32_dir`/staging_dir |
 
 **返回**：`{"running": bool, "backend": "builtin" | "tftpd32", "port": int, "tftp_dir": str, "port_69_bound": bool | null, "owned_by_server": bool, "local_ips": [...]}`（`local_ips` 于 `start` 时返回）。
 
@@ -475,23 +475,23 @@ start 前提：配置中 `tunnel_forwards` 非空（定义端口转发规则）�
 
 ### file_pull
 
-从构建服务器拉取产物文件到本地 work_dir（经由隧道/直连 SCP）。
+从构建服务器拉取产物文件到本地 staging_dir（经由隧道/直连 SCP）。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `source_path` | str | 必填 | 构建服务器上的文件路径 |
 | `password` | str | `""` | 构建服务器密码（未配 `server_key_path` 时必填） |
-| `local_name` | str | `""` | 本地保存文件名（work_dir 内）；空 = 保留原文件名 |
+| `local_name` | str | `""` | 本地保存文件名（staging_dir 内）；空 = 保留原文件名 |
 
 **返回**：`{"size", "md5", "sha256", "local_path"}`
 
 ### file_get
 
-读取 work_dir 内的文件内容，以 base64 返回（支持偏移续读与尾部日志抓取）。
+读取 staging_dir 内的文件内容，以 base64 返回（支持偏移续读与尾部日志抓取）。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `filename` | str | 必填 | work_dir 内的文件名 |
+| `filename` | str | 必填 | staging_dir 内的文件名 |
 | `max_bytes` | int | `67108864`（64MB） | 单次最大读取字节数 |
 | `offset` | int | `0` | 起始偏移（>=0，若超出文件当前长度则重置为 0 且 `reset=true`；与 `tail_bytes` 互斥） |
 | `tail_bytes` | int | `0` | 仅读取文件末尾至多该字节数（与 `offset` 互斥） |
@@ -534,11 +534,11 @@ start 前提：配置中 `tunnel_forwards` 非空（定义端口转发规则）�
 
 ## 宿主机只读工具组（host_readonly）
 
-面向固件核对、大体积串口日志检索与端口占用排查的纯 Python 只读工具集（零写操作、零 Shell 执行、无需 Node.js）。所有文件操作均受 `work_dir` 与 `readonly_allowed_dirs` 白名单根目录约束。
+面向固件核对、大体积串口日志检索与端口占用排查的纯 Python 只读工具集（零写操作、零 Shell 执行、无需 Node.js）。所有文件操作均受 `staging_dir` 与 `readonly_allowed_dirs` 白名单根目录约束。
 
 | 工具 | 参数 | 说明 |
 |------|------|------|
-| `host_list_directory` | `path=""`, `max_depth=1`, `include_hidden=false`, `max_entries=200` | 列出目录内容（默认 `work_dir`），返回名称、类型、大小与修改时间 |
+| `host_list_directory` | `path=""`, `max_depth=1`, `include_hidden=false`, `max_entries=200` | 列出目录内容（默认 `staging_dir`），返回名称、类型、大小与修改时间 |
 | `host_read_file` | `path`, `offset=1`, `limit=200`, `tail=0` | 读取 UTF-8 文本文件（1-based `offset`+`limit` 或 `tail` 读末尾 N 行，上限 500 行/64 KB，拒绝二进制文件） |
 | `host_search_files` | `pattern`, `path=""`, `max_results=100` | 按通配符（如 `*.bin`、`*serial*.log`）递归查找文件 |
 | `host_search_content` | `query`, `path=""`, `is_regex=false`, `ignore_case=true`, `file_glob="*"`, `context_lines=0`, `max_matches=100` | 按字面量或正则搜索文本内容（自动跳过二进制与 >16 MB 文件，支持前后上下文行） |

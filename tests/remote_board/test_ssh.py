@@ -432,8 +432,8 @@ async def test_persistent_shell_preserves_context_and_captures_exit_code():
 
 
 @pytest.mark.asyncio
-async def test_ssh_tools_work_dir_boundary_and_cleanup(monkeypatch, tmp_path):
-    """ssh_upload/download enforce work_dir; disconnect/dead exec clean registry."""
+async def test_ssh_tools_staging_dir_boundary_and_cleanup(monkeypatch, tmp_path):
+    """ssh_upload/download enforce staging_dir; disconnect/dead exec clean registry."""
     from fastmcp import FastMCP
     from fastmcp.exceptions import ToolError
     from mcp_tools.config import AppConfig
@@ -442,7 +442,7 @@ async def test_ssh_tools_work_dir_boundary_and_cleanup(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         "mcp_tools.tools.remote_board.get_config",
-        lambda: AppConfig(work_dir=str(tmp_path)),
+        lambda: AppConfig(staging_dir=str(tmp_path)),
     )
 
     app = FastMCP("ssh-boundary-test")
@@ -456,12 +456,12 @@ async def test_ssh_tools_work_dir_boundary_and_cleanup(monkeypatch, tmp_path):
     save_connection("ssh://10.0.0.2:22", conn)
 
     # Traversal rejected on upload & download
-    with pytest.raises(ToolError, match="escapes work_dir"):
+    with pytest.raises(ToolError, match="escapes staging_dir"):
         await app.call_tool(
             "ssh_upload",
             {"connection_id": "ssh://10.0.0.2:22", "local_path": "../secret", "remote_path": "/tmp/a"},
         )
-    with pytest.raises(ToolError, match="escapes work_dir"):
+    with pytest.raises(ToolError, match="escapes staging_dir"):
         await app.call_tool(
             "ssh_download",
             {"connection_id": "ssh://10.0.0.2:22", "remote_path": "/tmp/a", "local_path": "/outside/b"},

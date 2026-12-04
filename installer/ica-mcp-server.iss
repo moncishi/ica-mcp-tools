@@ -162,7 +162,7 @@ begin
   end;
 end;
 
-// 安装完成后改写 config：tftpd32_dir 指向安装目录 tftpd32，work_dir 指向安装目录 files，
+// 安装完成后改写 config：tftpd32_dir 指向安装目录 tftpd32，staging_dir 指向安装目录 files，
 // 并按向导输入写入公网中转（relay_*）。JSON 中反斜杠需双写。
 // 编码注意：config 为 UTF-8 无 BOM 且含中文路径，必须用 LoadStringsFromFile
 // （自动检测 UTF-8）+ SaveStringsToUTF8FileWithoutBOM，不能用
@@ -215,8 +215,8 @@ begin
         begin
           Line := Lines[I];
           Suffix := JsonLineSuffix(Lines, I);
-          if Pos('"work_dir"', Line) > 0 then
-            Line := '  "work_dir": "' + NewWork + '"' + Suffix
+          if (Pos('"staging_dir"', Line) > 0) or (Pos('"work_dir"', Line) > 0) then
+            Line := '  "staging_dir": "' + NewWork + '"' + Suffix
           else if Pos('"tftpd32_dir"', Line) > 0 then
             Line := '  "tftpd32_dir": "' + NewTftp + '"' + Suffix
           { relay_*：勾选 → 写入向导值；取消勾选 → 显式写回关闭状态。

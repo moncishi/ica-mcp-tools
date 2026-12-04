@@ -122,7 +122,7 @@ async def test_host_status_discovers_ports_and_network(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         "mcp_tools.tools.remote_board.get_config",
-        lambda: AppConfig(work_dir=str(tmp_path)),
+        lambda: AppConfig(staging_dir=str(tmp_path)),
     )
 
     class FakePort:
@@ -153,7 +153,7 @@ async def test_host_status_discovers_ports_and_network(monkeypatch, tmp_path):
     res = (
         await app.call_tool("host_status", {"target_host": "192.168.1.1"})
     ).structured_content
-    assert res["work_dir"] == str(tmp_path)
+    assert res["staging_dir"] == str(tmp_path)
     assert res["connections"] == ["serial://COM3"]
     assert res["serial_ports"][0]["connected"] is True
     assert res["serial_ports"][0]["connection_id"] == "serial://COM3"
@@ -171,7 +171,7 @@ async def test_host_status_includes_poe_mapping_when_enabled(monkeypatch, tmp_pa
     monkeypatch.setattr(
         "mcp_tools.tools.remote_board.get_config",
         lambda: AppConfig(
-            work_dir=str(tmp_path),
+            staging_dir=str(tmp_path),
             poe_enabled=True,
             poe_host="192.168.1.100",
             poe_password="secret",
@@ -333,7 +333,7 @@ def _fake_serial_env(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         "mcp_tools.tools.remote_board.get_config",
-        lambda: AppConfig(work_dir=str(tmp_path)),
+        lambda: AppConfig(staging_dir=str(tmp_path)),
     )
 
     class FakePort:

@@ -18,7 +18,7 @@ def cfg(tmp_path):
     """Point the active config at a throw-away work dir."""
     previous = config_module.get_config()
     active = AppConfig(
-        work_dir=str(tmp_path),
+        staging_dir=str(tmp_path),
         tftpd32_dir=str(tmp_path / "tftpd32"),
         server_host="10.0.0.1",
         server_user="builder",
@@ -37,8 +37,8 @@ def mcp(cfg):
     return app
 
 
-def _part_files(work_dir: Path) -> list[Path]:
-    return [p for p in work_dir.rglob("*.part")]
+def _part_files(staging_dir: Path) -> list[Path]:
+    return [p for p in staging_dir.rglob("*.part")]
 
 
 def _fake_pull_factory(content: bytes, size: int, md5: str = "m", sha256: str = "s"):
@@ -71,16 +71,16 @@ async def test_file_pull_atomic_success(mcp, cfg, monkeypatch):
     assert payload["md5"] == "md5-hex"
     assert payload["sha256"] == "sha256-hex"
     target = Path(payload["local_path"])
-    assert target == (Path(cfg.work_dir) / "fw.bin").resolve()
+    assert target == (Path(cfg.staging_dir) / "fw.bin").resolve()
     assert target.read_bytes() == b"FIRMWARE-v2"
-    assert _part_files(Path(cfg.work_dir)) == []
+    assert _part_files(Path(cfg.staging_dir)) == []
 
 
 @pytest.mark.asyncio
 async def test_file_pull_failure_preserves_existing_target(mcp, cfg, monkeypatch):
     """Failure: the pre-existing target is untouched and no .part remains."""
-    work_dir = Path(cfg.work_dir)
-    target = work_dir / "fw.bin"
+    staging_dir = Path(cfg.staging_dir)
+    target = staging_dir / "fw.bin"
     target.write_bytes(b"ORIGINAL")
 
     def _failing_pull(**kwargs):
@@ -103,7 +103,7 @@ async def test_file_pull_failure_preserves_existing_target(mcp, cfg, monkeypatch
     assert "file_pull failed" in str(exc.value)
 
     assert target.read_bytes() == b"ORIGINAL"
-    assert _part_files(work_dir) == []
+    assert _part_files(staging_dir) == []
 
 
 @pytest.mark.asyncio
@@ -125,20 +125,20 @@ async def test_file_pull_nested_local_name(mcp, cfg, monkeypatch):
 
     payload = result.structured_content
     target = Path(payload["local_path"])
-    assert target == (Path(cfg.work_dir) / "logs" / "x.bin").resolve()
+    assert target == (Path(cfg.staging_dir) / "logs" / "x.bin").resolve()
     assert target.read_bytes() == b"LOG-DATA"
-    assert _part_files(Path(cfg.work_dir)) == []
+    assert _part_files(Path(cfg.staging_dir)) == []
 
 
 @pytest.mark.asyncio
 async def test_file_pull_absolute_local_name(mcp, cfg, monkeypatch):
-    """Absolute local_name inside work_dir stages next to its target."""
+    """Absolute local_name inside staging_dir stages next to its target."""
     monkeypatch.setattr(
         "mcp_tools.tools.remote_board.relay.pull_from_source",
         _fake_pull_factory(b"ABS-DATA", 8),
     )
 
-    abs_name = str((Path(cfg.work_dir) / "sub" / "abs.bin").resolve())
+    abs_name = str((Path(cfg.staging_dir) / "sub" / "abs.bin").resolve())
     result = await mcp.call_tool(
         "file_pull",
         {
@@ -152,4 +152,4 @@ async def test_file_pull_absolute_local_name(mcp, cfg, monkeypatch):
     target = Path(payload["local_path"])
     assert target == Path(abs_name)
     assert target.read_bytes() == b"ABS-DATA"
-    assert _part_files(Path(cfg.work_dir)) == []
+    assert _part_files(Path(cfg.staging_dir)) == []

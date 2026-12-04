@@ -1,6 +1,6 @@
 """真机 E2E —— TFTP（tftpd32）。
 
-PC 侧启动 ``tftpd32.exe`` 服务 ``work_dir``；目标板（OpenWrt/BusyBox）作
+PC 侧启动 ``tftpd32.exe`` 服务 ``staging_dir``；目标板（OpenWrt/BusyBox）作
 TFTP 客户端做 GET / PUT。默认跳过，设置环境变量后运行：
 
     set E2E_TFTP=1
@@ -88,16 +88,16 @@ def tftp_env():
         pytest.skip("E2E_TFTP not set")
     cfg = _load_config()
     tftpd_dir = Path(cfg["tftpd32_dir"])
-    work_dir = Path(cfg["work_dir"])
+    staging_dir = Path(cfg["staging_dir"])
     if not (tftpd_dir / "tftpd32.exe").exists():
         pytest.skip(f"tftpd32.exe not found at {tftpd_dir}")
-    work_dir.mkdir(parents=True, exist_ok=True)
+    staging_dir.mkdir(parents=True, exist_ok=True)
     server_ip = os.environ.get("E2E_TFTP_SERVER_IP") or (
         _local_ip_toward(SSH_HOST) if SSH_HOST else ""
     )
     return {
         "tftpd_dir": tftpd_dir,
-        "work_dir": work_dir,
+        "staging_dir": staging_dir,
         "server_ip": server_ip,
         "ini": tftpd_dir / "Tftpd32.ini",
     }
@@ -105,14 +105,14 @@ def tftp_env():
 
 @pytest.fixture
 def tftp_server(tftp_env):
-    """Start tftpd32 on work_dir; restore the original ini + stop on teardown."""
+    """Start tftpd32 on staging_dir; restore the original ini + stop on teardown."""
     from sc_board.tftp_wrapper import TFTPD32Wrapper
 
     ini = tftp_env["ini"]
     original_ini = ini.read_bytes()  # full backup of the real install's ini
 
     wrapper = TFTPD32Wrapper(tftp_env["tftpd_dir"])
-    started = wrapper.start(str(tftp_env["work_dir"]))
+    started = wrapper.start(str(tftp_env["staging_dir"]))
     assert started, "tftpd32 failed to start"
     assert wrapper.is_running()
 
@@ -162,13 +162,13 @@ def test_tftpd_stop_releases_port(tftp_server):
 def test_set_directory_writes_root(tftp_env, tftp_server):
     """set_directory persists the root without adding a BOM."""
     ini = tftp_env["ini"]
-    ok = tftp_server.set_directory(str(tftp_env["work_dir"]))
+    ok = tftp_server.set_directory(str(tftp_env["staging_dir"]))
     assert ok
     raw = ini.read_bytes()
     assert not raw.startswith(b"\xef\xbb\xbf"), "ini must stay BOM-free"
     text = raw.decode("gbk", errors="replace")
     assert "[TFTPD32]" in text
-    assert str(tftp_env["work_dir"]).lower() in text.lower()
+    assert str(tftp_env["staging_dir"]).lower() in text.lower()
 
 
 # ----------------------------------------------------------------------
@@ -177,7 +177,7 @@ def test_set_directory_writes_root(tftp_env, tftp_server):
 async def test_tftp_get_small_file_md5(tftp_env, tftp_server, router):
     payload = os.urandom(4096)
     name = f"{MARK}_get.bin"
-    (tftp_env["work_dir"] / name).write_bytes(payload)
+    (tftp_env["staging_dir"] / name).write_bytes(payload)
     ip = tftp_env["server_ip"]
     try:
         out = await router.execute(
@@ -187,14 +187,14 @@ async def test_tftp_get_small_file_md5(tftp_env, tftp_server, router):
         )
         assert _md5(payload) in out.output, f"md5 mismatch: {out.output!r}"
     finally:
-        (tftp_env["work_dir"] / name).unlink(missing_ok=True)
+        (tftp_env["staging_dir"] / name).unlink(missing_ok=True)
 
 
 async def test_tftp_get_firmware_sized_md5(tftp_env, tftp_server, router):
     """A ~1 MiB image (TFTP's practical size) survives byte-for-byte."""
     payload = os.urandom(1024 * 1024)
     name = f"{MARK}_fw.bin"
-    (tftp_env["work_dir"] / name).write_bytes(payload)
+    (tftp_env["staging_dir"] / name).write_bytes(payload)
     ip = tftp_env["server_ip"]
     try:
         out = await router.execute(
@@ -205,7 +205,7 @@ async def test_tftp_get_firmware_sized_md5(tftp_env, tftp_server, router):
         assert str(len(payload)) in out.output
         assert _md5(payload) in out.output, f"md5 mismatch: {out.output!r}"
     finally:
-        (tftp_env["work_dir"] / name).unlink(missing_ok=True)
+        (tftp_env["staging_dir"] / name).unlink(missing_ok=True)
 
 
 async def test_tftp_get_missing_file_fails(tftp_env, tftp_server, router):
@@ -225,7 +225,7 @@ async def test_tftp_get_missing_file_fails(tftp_env, tftp_server, router):
 async def test_tftp_put_file(tftp_env, tftp_server, router):
     name = f"{MARK}_up.txt"
     content = f"UPLOAD_PAYLOAD_{MARK}\n"
-    target = tftp_env["work_dir"] / name
+    target = tftp_env["staging_dir"] / name
     target.unlink(missing_ok=True)
     ip = tftp_env["server_ip"]
     try:
@@ -234,7 +234,7 @@ async def test_tftp_put_file(tftp_env, tftp_server, router):
             f"tftp -p -r {name} -l {name} {ip}",
             timeout=60.0,
         )
-        assert target.is_file(), "uploaded file never reached work_dir"
+        assert target.is_file(), "uploaded file never reached staging_dir"
         assert target.read_text() == content
     finally:
         target.unlink(missing_ok=True)
@@ -244,7 +244,7 @@ async def test_tftp_get_then_put_roundtrip(tftp_env, tftp_server, router):
     """Download, modify, upload back — bytes match on both ends."""
     name = f"{MARK}_rt.bin"
     original = os.urandom(2048)
-    (tftp_env["work_dir"] / name).write_bytes(original)
+    (tftp_env["staging_dir"] / name).write_bytes(original)
     ip = tftp_env["server_ip"]
     try:
         # board pulls the file
@@ -255,7 +255,7 @@ async def test_tftp_get_then_put_roundtrip(tftp_env, tftp_server, router):
         assert _md5(original) in out.output
         # board sends it back under a new name
         back = f"{MARK}_back.bin"
-        target = tftp_env["work_dir"] / back
+        target = tftp_env["staging_dir"] / back
         target.unlink(missing_ok=True)
         await router.execute(
             f"cd /tmp && cp {name} {back} && tftp -p -r {back} -l {back} {ip}",
@@ -265,4 +265,4 @@ async def test_tftp_get_then_put_roundtrip(tftp_env, tftp_server, router):
         assert _md5(target.read_bytes()) == _md5(original)
         target.unlink(missing_ok=True)
     finally:
-        (tftp_env["work_dir"] / name).unlink(missing_ok=True)
+        (tftp_env["staging_dir"] / name).unlink(missing_ok=True)

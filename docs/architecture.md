@@ -43,13 +43,13 @@ Shutdown 断开所有板卡连接（`disconnect_all_connections()`）并调用�
 ### 日志策略
 
 - access log 只记状态码 ≥ 400（`_ErrorOnlyAccessFilter`，成功请求不刷屏）；stateless 收尾的 `Terminating session: None` INFO 压为 WARNING（`shared/logger.py`）。
-- 统一连接交互与审计日志（`shared/interaction_log.py`）：每次服务实例启动时在 `work_dir/logs/` 按实例 ID 生成唯一审计文件与逐连接归档文件（`<instance>_serial_COM3.log` / `<instance>_ssh_<host>_<port>.log`），单文件 50MB 轮转（保留 5 份）；串口显式 `capture_file` 继续维持纯原始字节镜像。
+- 统一连接交互与审计日志（`shared/interaction_log.py`）：每次服务实例启动时在 `staging_dir/logs/` 按实例 ID 生成唯一审计文件与逐连接归档文件（`<instance>_serial_COM3.log` / `<instance>_ssh_<host>_<port>.log`），单文件 50MB 轮转（保留 5 份）；串口显式 `capture_file` 继续维持纯原始字节镜像。
 
 ### Remote Board & Shared Discovery (`src/mcp_tools/tools/remote_board/` & `shared/network.py`)
 
-- **Protocol-specific tools**: 30 MCP tools — 环境自发现 1 个（`host_status`）、宿主机只读 6 个（`host_list_directory/read_file/search_files/search_content/file_info/list_processes`，受 `work_dir` + `readonly_allowed_dirs` 白名单约束）、SSH 10 个（`ssh_connect/disconnect/execute/upload/download/relay_upload` + 持久 PTY 会话 `ssh_shell_open/shell_exec/shell_send/shell_close`）、Serial 8 个（`serial_connect/disconnect/status/execute/send/expect_send/read/set_baud`）、`extensions/sc_board` 5 个（`tftp_control/poe_control/tunnel_control/file_pull/file_get`）。业务行为与设计取舍详见 [busy-logic.md](./busy-logic.md)。
+- **Protocol-specific tools**: 30 MCP tools — 环境自发现 1 个（`host_status`）、宿主机只读 6 个（`host_list_directory/read_file/search_files/search_content/file_info/list_processes`，受 `staging_dir` + `readonly_allowed_dirs` 白名单约束）、SSH 10 个（`ssh_connect/disconnect/execute/upload/download/relay_upload` + 持久 PTY 会话 `ssh_shell_open/shell_exec/shell_send/shell_close`）、Serial 8 个（`serial_connect/disconnect/status/execute/send/expect_send/read/set_baud`）、`extensions/sc_board` 5 个（`tftp_control/poe_control/tunnel_control/file_pull/file_get`）。业务行为与设计取舍详见 [busy-logic.md](./busy-logic.md)。
 - **Environment Discovery** (`shared/network.py` + `host_status` / `serial_status`): 串口探测只做操作系统枚举与 `_connections` 查表，绝不打开硬件串口（避免 DTR/RTS 复位）；网络探测列出活跃 IPv4 网卡并支持向 `target_host` 发起无发包 UDP 路由探测出站 `preferred_ip`。
-- **SSH** (`ssh.py`): `SSHConnection` via paramiko + `asyncio.to_thread`。双模式执行：`execute()`（独立 `exec_command` 通道返回精确 `exit_code`）与持久交互 `invoke_shell()`（`shell_open/shell_exec/shell_send/shell_close`）；`upload/download` 支持运行期 SFTP 失败自动关闭 SFTP 并回退 SCP，工具层严格校验 `local_path` 位于 `work_dir`；`ssh_execute`/传输遇到死连接时清理注册表。
+- **SSH** (`ssh.py`): `SSHConnection` via paramiko + `asyncio.to_thread`。双模式执行：`execute()`（独立 `exec_command` 通道返回精确 `exit_code`）与持久交互 `invoke_shell()`（`shell_open/shell_exec/shell_send/shell_close`）；`upload/download` 支持运行期 SFTP 失败自动关闭 SFTP 并回退 SCP，工具层严格校验 `local_path` 位于 `staging_dir`；`ssh_execute`/传输遇到死连接时清理注册表。
 - **Serial** (`serial.py`)：后台**读线程**与**监控线程**通过 `_io_lock` / `_capture_lock` 与同步调用互斥，并通过 `_rx_cond`（`threading.Condition`）事件驱动唤醒等待方；支持 `dtr`/`rts` 在 `open()` 前预置、可选 `reconnect_grace_s` 断线重枚举容忍、`serial_read` 静默合并窗口（`idle_timeout_s`）与非破坏性窥视（`peek=True`）、`expect_send` 多分支 `expect_any`（返回命中下标与模式）及 `pre`/`post` 双阶段超时保留尾部 ≤64KB 现场日志、`serial_execute` 发送前清残留 + 自定义 `prompt_pattern` + 可选 ANSI 剥离；所有阻塞工具通过 `_op_lock` + `_op_cancel` 防止协程取消后线程重入。
 - **Connection registry**: Module-level `_connections` dict in `protocol.py`，`find_connection()` 支持完整 ID / 端口名 / 单会话省略；`ssh_connect` 与 `serial_connect` 重连前先同步断开旧会话。
 - **Thread safety**: Each connection uses an `asyncio.Lock`（串口额外配 `_op_lock` / `_op_cancel` 防取消竞态与锁预算超时）。
@@ -89,7 +89,7 @@ Dataclass `AppConfig` loaded from JSON with defaults for all fields（以 UTF-8-
 |------|--------|------|
 | `port` / `plugin_scan_path` | 3456 / `./extensions/` | 服务端口 / 插件目录 |
 | `token` | `""` | HTTP 鉴权，空 = 关闭 |
-| `work_dir` | `D:\ica-mcp` | 唯一交换目录（固件 + 日志，也是 TFTP 根） |
+| `staging_dir` | `D:\ica-mcp` | 唯一交换目录（固件 + 日志，也是 TFTP 根） |
 | `tftpd32_dir` | `D:\004.software\tftpd客户服务端` | `tftpd32.exe` + `Tftpd32.ini` 所在目录 |
 | `server_host` / `server_port` / `server_user` / `server_key_path` | `<build-server-ip>` / `22` / `<username>` / `""` | 构建机地址、端口、用户与可选私钥（`file_pull` / `tunnel` / `ssh_relay_upload` 默认源） |
 | `serial_rx_max_mb` / `serial_default_baud` | 1 / 115200 | 串口接收缓冲上限、默认波特率 |
@@ -98,15 +98,15 @@ Dataclass `AppConfig` loaded from JSON with defaults for all fields（以 UTF-8-
 | `tunnel_forwards` | `[]` | 反向隧道转发表 `[{"local_port", "target_host", "target_port"}]` |
 | `reconnect_interval_s` | 15 | 隧道看门狗检测间隔（秒） |
 
-- `AppConfig.resolve_in_work_dir(name)`：保留原始大小写返回解析路径，比较侧走 `normcase`（大小写不敏感，防 `..` 与跨盘符穿越），越界抛 `ValueError`。
+- `AppConfig.resolve_in_staging_dir(name)`：保留原始大小写返回解析路径，比较侧走 `normcase`（大小写不敏感，防 `..` 与跨盘符穿越），越界抛 `ValueError`。
 - `set_config()` / `get_config()`：服务启动时发布活动配置——工具与插件协议只拿到 `FastMCP` 实例，通过它读取配置。
 
 ### Plugin system (`src/mcp_tools/plugin.py`)
 
 Scans `extensions/` directory for subdirectories that export `register(mcp: FastMCP) -> None`（可选导出 `shutdown()` 随服务 `lifespan` 退出清理）。
 
-当前自带插件 `extensions/sc_board/`：`tftp_control`（支持 `tftp_backend` 在纯 Python 内置 `BuiltinTFTPServer`/`py3tftp` 与 `tftpd32.exe` 间切换；前置校验 exe/ini、线程锁+无 BOM 系统 ANSI 写 ini、托管真实目录与 UDP 端口探测）、`poe_control`（TP-LINK TL-SG2206LP `1-4` 口上下电/重启与 `1-6` 口速率状态，支持按串口/IP 映射定位与串行防高频保护）、`tunnel_control`（SSH 反向隧道 `start/stop/status`，支持密码或 `server_key_path`）、`file_pull`（校验 `server_user` 后原子 `.part`+`os.replace` 拉取到 `work_dir`）、`file_get`（支持 `offset` / `tail_bytes` / 截断 `reset` 标记读取 `work_dir` 日志）。
+当前自带插件 `extensions/sc_board/`：`tftp_control`（支持 `tftp_backend` 在纯 Python 内置 `BuiltinTFTPServer`/`py3tftp` 与 `tftpd32.exe` 间切换；前置校验 exe/ini、线程锁+无 BOM 系统 ANSI 写 ini、托管真实目录与 UDP 端口探测）、`poe_control`（TP-LINK TL-SG2206LP `1-4` 口上下电/重启与 `1-6` 口速率状态，支持按串口/IP 映射定位与串行防高频保护）、`tunnel_control`（SSH 反向隧道 `start/stop/status`，支持密码或 `server_key_path`）、`file_pull`（校验 `server_user` 后原子 `.part`+`os.replace` 拉取到 `staging_dir`）、`file_get`（支持 `offset` / `tail_bytes` / 截断 `reset` 标记读取 `staging_dir` 日志）。
 
 ### 打包与安装（`installer/ica-mcp-server.iss`）
 
-唯一发布路线是 Inno Setup 安装包：捆绑 `runtime/python` 可移动 Python + 源码，入口 `run_gui.py`（pythonw 直接跑源码，非 frozen），安装后改写 config 的 `work_dir`/`tftpd32_dir` 指向安装目录，产物 `installer/Output/ica-mcp-server-setup-<version>.exe`。版本号三处必须同步：`pyproject.toml`、`src/mcp_tools/__init__.py` 的 `__version__`、`.iss` 的 `MyAppVersion`。（`config.load_config` 的 frozen `_MEIPASS` 分支与 `gui.base_dir()` 的 frozen 判断是 PyInstaller 路线的残留代码，当前链路不会命中，留作兼容未删。）
+唯一发布路线是 Inno Setup 安装包：捆绑 `runtime/python` 可移动 Python + 源码，入口 `run_gui.py`（pythonw 直接跑源码，非 frozen），安装后改写 config 的 `staging_dir`/`tftpd32_dir` 指向安装目录，产物 `installer/Output/ica-mcp-server-setup-<version>.exe`。版本号三处必须同步：`pyproject.toml`、`src/mcp_tools/__init__.py` 的 `__version__`、`.iss` 的 `MyAppVersion`。（`config.load_config` 的 frozen `_MEIPASS` 分支与 `gui.base_dir()` 的 frozen 判断是 PyInstaller 路线的残留代码，当前链路不会命中，留作兼容未删。）

@@ -143,7 +143,7 @@ def builtin_env(tmp_path):
     outside = tmp_path / "outside.txt"
     outside.write_bytes(b"SECRET_OUTSIDE_DATA")
     cfg = AppConfig(
-        work_dir=str(work),
+        staging_dir=str(work),
         tftpd32_dir="",
         tftp_backend="builtin",
         tftp_port=0,
@@ -277,8 +277,8 @@ async def test_tftp_control_builtin_lifecycle_and_dir_switch(builtin_env):
     data, _ = await asyncio.to_thread(_udp_rrq_sync, switched["port"], "boot.img")
     assert data == b"uboot-image-data"
 
-    # outside work_dir still blocked
-    with pytest.raises(ToolError, match="work_dir"):
+    # outside staging_dir still blocked
+    with pytest.raises(ToolError, match="staging_dir"):
         await tftp_tool.run({"action": "start", "directory": "../"})
 
     # stop tears down cleanly

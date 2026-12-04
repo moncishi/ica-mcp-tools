@@ -21,8 +21,8 @@ from mcp_tools.tools.host_readonly import (
 )
 
 
-def _cfg(work_dir, extra_dirs=None) -> AppConfig:
-    return AppConfig(work_dir=str(work_dir), readonly_allowed_dirs=list(extra_dirs or []))
+def _cfg(staging_dir, extra_dirs=None) -> AppConfig:
+    return AppConfig(staging_dir=str(staging_dir), readonly_allowed_dirs=list(extra_dirs or []))
 
 
 def test_resolve_readonly_path_enforces_whitelist(tmp_path):
