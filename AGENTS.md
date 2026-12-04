@@ -9,7 +9,7 @@ Agent 工作说明：关键信息、硬约束、用户偏好与操作手册；**
 # Install (editable + dev deps)
 pip install -e ".[dev]"
 
-# Run all tests (283 non-hardware + 22 hardware = 305 static test defs, asyncio_mode=auto; Windows winvenv 实测 283 passed + 22 skipped)
+# Run all tests (297 non-hardware + 22 hardware = 319 static test defs, asyncio_mode=auto; Windows winvenv 实测 297 passed + 22 skipped)
 pytest
 
 # Run a single test file
@@ -60,7 +60,7 @@ python -m mcp_tools.relay_client --config X.json
 
 ## Testing
 
-测试怎么跑、分层与 mock/E2E 约定见 [docs/testing.md](docs/testing.md) — 权威：测试体系；当前静态口径 283 非硬件用例 + 22 hardware（Windows `winvenv` 实测 283 passed + 22 skipped；真机用例默认 skip）。
+测试怎么跑、分层与 mock/E2E 约定见 [docs/testing.md](docs/testing.md) — 权威：测试体系；当前静态口径 297 非硬件用例 + 22 hardware（Windows `winvenv` 实测 297 passed + 22 skipped；真机用例默认 skip）。
 
 ## 已知限制（当前状态，未修）
 
