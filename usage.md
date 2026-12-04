@@ -112,6 +112,7 @@ serial_disconnect(connection_id="COM3")
 | `plugin_scan_path` | string | `"./extensions/"` | 插件扫描目录 |
 | `token` | string | `""` | HTTP 鉴权令牌；空 = 不鉴权，请求头用 `X-MCP-Token` |
 | `work_dir` | string | `D:\ica-mcp` | 唯一交换目录：固件、串口日志，也是 TFTP 根目录 |
+| `readonly_allowed_dirs` | array | `[]` | 只读宿主机工具（`host_*`）额外允许访问的根目录列表（默认始终包含 `work_dir`） |
 | `tftp_backend` | string | `"tftpd32"` | TFTP 后端开关：`"builtin"`（纯 Python 内置）或 `"tftpd32"`（外置） |
 | `tftp_port` | int | 69 | 内置 TFTP UDP 监听端口（`0` 为系统随机端口） |
 | `tftpd32_dir` | string | `D:\004.software\tftpd客户服务端` | `tftpd32.exe` 与 `Tftpd32.ini` 所在目录（`tftp_backend="tftpd32"` 时使用） |

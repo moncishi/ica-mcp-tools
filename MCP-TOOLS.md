@@ -529,3 +529,18 @@ start 前提：配置中 `tunnel_forwards` 非空（定义端口转发规则）�
 ```
 
 固件在构建服务器上时，先用 `file_pull` 拉到本地，再由板卡从 TFTP 下载；或用 `ssh_relay_upload` 直接经 Ubuntu 中转写入板卡。
+
+---
+
+## 宿主机只读工具组（host_readonly）
+
+面向固件核对、大体积串口日志检索与端口占用排查的纯 Python 只读工具集（零写操作、零 Shell 执行、无需 Node.js）。所有文件操作均受 `work_dir` 与 `readonly_allowed_dirs` 白名单根目录约束。
+
+| 工具 | 参数 | 说明 |
+|------|------|------|
+| `host_list_directory` | `path=""`, `max_depth=1`, `include_hidden=false`, `max_entries=200` | 列出目录内容（默认 `work_dir`），返回名称、类型、大小与修改时间 |
+| `host_read_file` | `path`, `offset=1`, `limit=200`, `tail=0` | 读取 UTF-8 文本文件（1-based `offset`+`limit` 或 `tail` 读末尾 N 行，上限 500 行/64 KB，拒绝二进制文件） |
+| `host_search_files` | `pattern`, `path=""`, `max_results=100` | 按通配符（如 `*.bin`、`*serial*.log`）递归查找文件 |
+| `host_search_content` | `query`, `path=""`, `is_regex=false`, `ignore_case=true`, `file_glob="*"`, `context_lines=0`, `max_matches=100` | 按字面量或正则搜索文本内容（自动跳过二进制与 >16 MB 文件，支持前后上下文行） |
+| `host_file_info` | `path`, `include_hash=false` | 查询文件/目录元数据；`include_hash=true` 时返回 MD5 与 SHA-256（≤512 MB） |
+| `host_list_processes` | `name_filter=""`, `max_results=100` | 只读列出本机运行进程（PID、进程名、状态、命令行，支持关键字过滤） |

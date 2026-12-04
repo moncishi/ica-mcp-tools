@@ -46,6 +46,9 @@ INT_FIELDS = frozenset(
 # 开关字段：表单里用「启用/禁用」下拉框，保存为布尔
 BOOL_FIELDS = frozenset({"relay_enabled", "poe_enabled"})
 
+# 逗号/分号分隔的字符串列表字段
+LIST_FIELDS = frozenset({"readonly_allowed_dirs"})
+
 # 枚举选择字段：表单里用只读下拉框
 CHOICE_FIELDS: dict[str, tuple[str, ...]] = {
     "tftp_backend": ("builtin", "tftpd32"),
@@ -61,6 +64,7 @@ FORM_FIELDS: tuple[tuple[str, str], ...] = (
     ("port", "端口"),
     ("token", "鉴权 token (空=不鉴权)"),
     ("work_dir", "文件交换目录"),
+    ("readonly_allowed_dirs", "只读白名单目录 (逗号分隔，默认含 work_dir)"),
     ("tftp_backend", "TFTP 后端 (builtin/tftpd32)"),
     ("tftpd32_dir", "tftpd32 目录"),
     ("server_host", "构建服务器"),
@@ -82,7 +86,7 @@ FORM_FIELDS: tuple[tuple[str, str], ...] = (
 SETTINGS_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "基础服务与 TFTP",
-        ("port", "token", "work_dir", "tftp_backend", "tftpd32_dir"),
+        ("port", "token", "work_dir", "readonly_allowed_dirs", "tftp_backend", "tftpd32_dir"),
     ),
     (
         "串口与构建服务器",
@@ -204,6 +208,11 @@ def build_config(
                 raise ValueError(f"{key} 必须是整数: {raw!r}") from exc
         elif key in BOOL_FIELDS:
             data[key] = raw in ("启用", "true", "1", "yes", "on")
+        elif key in LIST_FIELDS:
+            if isinstance(raw, list):
+                data[key] = [str(x).strip() for x in raw if str(x).strip()]
+            else:
+                data[key] = [p.strip() for p in re.split(r"[,;\n]+", str(raw)) if p.strip()]
         else:
             data[key] = raw
 
@@ -1114,6 +1123,8 @@ class ControlPanel:
             value = data.get(key, getattr(defaults, key, ""))
             if key in BOOL_FIELDS:
                 self.entries[key].set("启用" if value else "禁用")
+            elif key in LIST_FIELDS and isinstance(value, list):
+                self.entries[key].set(", ".join(str(x) for x in value))
             else:
                 self.entries[key].set(str(value))
         self.tunnel_text.delete("1.0", "end")

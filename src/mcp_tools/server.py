@@ -33,6 +33,7 @@ from mcp_tools.shared.interaction_log import (
     get_interaction_logger,
     init_interaction_logs,
 )
+from mcp_tools.tools import host_readonly
 from mcp_tools.tools import remote_board as rb_tools
 
 logger = logging.getLogger(__name__)
@@ -227,6 +228,7 @@ def lifespan_factory(config: AppConfig):
 
         # Step 1: Register built-in tool sets.
         rb_tools.register(app)
+        host_readonly.register(app)
 
         # Step 2: Discover user plugins.
         plugins = _discover_plugins(app, config)
