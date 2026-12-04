@@ -41,10 +41,10 @@
   "plugin_scan_path": "./extensions/",
   "token": "",
   "staging_dir": "D:\\ica-mcp",
-  "tftp_backend": "tftpd32",
-  "tftpd32_dir": "D:\\004.software\\tftpd客户服务端",
-  "server_host": "<build-server-ip>",
-  "server_user": "<username>",
+  "tftp_backend": "builtin",
+  "tftpd32_dir": "D:\\ica-mcp\\tftpd32",
+  "server_host": "",
+  "server_user": "",
   "serial_rx_max_mb": 1,
   "serial_default_baud": 115200,
   "tunnel_forwards": [
@@ -95,13 +95,15 @@ MCP 客户端配置示例：
 
 ## MCP 工具
 
-共暴露 24 个 MCP 工具（详细参数与返回值见 [MCP-TOOLS.md](../MCP-TOOLS.md)）：
+共暴露 30 个 MCP 工具（详细参数与返回值见 [MCP-TOOLS.md](../MCP-TOOLS.md)）：
 
-### 环境自发现
+### 环境自发现与宿主机只读
 
 | 工具 | 功能 |
 | --- | --- |
 | `host_status` | 枚举串口（零 DTR/RTS 复位风险）、活跃会话、可用 IPv4 网卡、探测出站 `preferred_ip`、`staging_dir` 与启用的 PoE 映射 |
+| `host_list_directory` / `host_read_file` / `host_search_files` / `host_search_content` / `host_file_info` | 宿主机白名单内只读目录浏览、按行/尾部读文本、文件名检索、正则内容检索、元数据与哈希（默认含 `staging_dir`，可在 `readonly_allowed_dirs` 扩展） |
+| `host_list_processes` | 枚举宿主机只读进程快照（PID / 名称 / 命令行 / 内存 / 状态），支持按名称过滤 |
 
 ### SSH
 
@@ -218,7 +220,7 @@ def register(mcp: FastMCP) -> None:
 │   └── tools/remote_board/     # SSH（含交互 Shell）、串口引擎、中转与协议注册表
 ├── tests/                      # pytest 测试
 ├── docs/                       # 架构、测试与历史归档文档
-├── thirdparty/                 # 第三方组件：logo、tftpd32、relay Worker 源码（worker/）
+├── thirdparty/                 # 第三方组件：logo、tftpd32（公网桥接 Worker 见独立仓库 dc-cloudflare-server）
 └── AGENTS.md                   # Agent 工作说明（约束与操作手册）
 ```
 

@@ -113,9 +113,9 @@ serial_disconnect(connection_id="COM3")
 | `token` | string | `""` | HTTP 鉴权令牌；空 = 不鉴权，请求头用 `X-MCP-Token` |
 | `staging_dir` | string | `D:\ica-mcp` | 唯一交换目录：固件、串口日志，也是 TFTP 根目录 |
 | `readonly_allowed_dirs` | array | `[]` | 只读宿主机工具（`host_*`）额外允许访问的根目录列表（默认始终包含 `staging_dir`） |
-| `tftp_backend` | string | `"tftpd32"` | TFTP 后端开关：`"builtin"`（纯 Python 内置）或 `"tftpd32"`（外置） |
+| `tftp_backend` | string | `"builtin"` | TFTP 后端开关：`"builtin"`（纯 Python 内置，默认）或 `"tftpd32"`（外置） |
 | `tftp_port` | int | 69 | 内置 TFTP UDP 监听端口（`0` 为系统随机端口） |
-| `tftpd32_dir` | string | `D:\004.software\tftpd客户服务端` | `tftpd32.exe` 与 `Tftpd32.ini` 所在目录（`tftp_backend="tftpd32"` 时使用） |
+| `tftpd32_dir` | string | `D:\ica-mcp\tftpd32` | `tftpd32.exe` 与 `Tftpd32.ini` 所在目录（随安装包自动同步，留空自动查找内置目录；仅 `tftp_backend="tftpd32"` 时使用） |
 | `server_host` | string | `""` | `file_pull` / `tunnel` / `ssh_relay_upload` 默认构建服务器主机 |
 | `server_port` | int | 22 | 构建服务器 SSH 端口 |
 | `server_user` | string | `""` | `file_pull` / `tunnel` 默认用户名 |
@@ -144,7 +144,7 @@ serial_disconnect(connection_id="COM3")
 
 Remote PC 与 Test PC 不在同一局域网、双方都没有公网 IPv4 时，通过 Cloudflare Worker 中转访问 MCP 服务。Test PC 主动出站连 Worker 的 WebSocket，因此无需端口映射；Worker 不感知 MCP 协议，工具列表由 Test PC 本地服务决定。
 
-公网链接推导规则：将 `relay_worker_url`（如 `wss://dc.monci.top/device/connect`）的 `wss://` 换成 `https://` 并去掉路径得到 `<origin>`；`relay_name`（GUI 显示 `设备 ID deviceId`）为空或 `default` 时客户端填 `<origin>/mcp`（显示 `Ica-mcp-default`），填写具体设备名（如 `a003721`）时填 `<origin>/d/<relay_name>/mcp`（显示 `Ica-mcp-a003721`）；在线状态检查为 `<origin>/health?deviceId=<relay_name>`，设备 Token 管理后台为 `<origin>/admin`。GUI「帮助」页也会按当前设置实时推导出上述链接并展示完整 OAuth 2.1 接入参数。详细配置与错误定位见 [MCP-TOOLS.md 的「服务端与客户端配置」](MCP-TOOLS.md#服务端与客户端配置)。常用命令：
+公网链接推导规则：将 `relay_worker_url`（如 `wss://dc.monci.top/device/connect`）的 `wss://` 换成 `https://` 并去掉路径得到 `<origin>`；`relay_name`（GUI 显示 `设备 ID`）为空或 `default` 时客户端填 `<origin>/mcp`（显示 `Ica-mcp-default`），填写具体设备名（如 `a003721`）时填 `<origin>/d/<relay_name>/mcp`（显示 `Ica-mcp-a003721`）；在线状态检查为 `<origin>/health?deviceId=<relay_name>`，设备 Token 管理后台为 `<origin>/admin`。GUI「帮助」页也会按当前设置实时推导出上述链接并展示完整 OAuth 2.1 接入参数。详细配置与错误定位见 [MCP-TOOLS.md 的「服务端与客户端配置」](MCP-TOOLS.md#服务端与客户端配置)。常用命令：
 
 ```powershell
 # Test PC 侧：relay_enabled=true 时 server 启动会自动后台连接；也可独立运行

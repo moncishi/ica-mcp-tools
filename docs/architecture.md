@@ -90,10 +90,10 @@ Dataclass `AppConfig` loaded from JSON with defaults for all fields（以 UTF-8-
 | `port` / `plugin_scan_path` | 3456 / `./extensions/` | 服务端口 / 插件目录 |
 | `token` | `""` | HTTP 鉴权，空 = 关闭 |
 | `staging_dir` | `D:\ica-mcp` | 唯一交换目录（固件 + 日志，也是 TFTP 根） |
-| `tftpd32_dir` | `D:\004.software\tftpd客户服务端` | `tftpd32.exe` + `Tftpd32.ini` 所在目录 |
+| `tftpd32_dir` | `D:\ica-mcp\tftpd32` | `tftpd32.exe` + `Tftpd32.ini` 所在目录（随安装包同步，留空自动查找） |
 | `server_host` / `server_port` / `server_user` / `server_key_path` | `""` / `22` / `""` / `""` | 构建机地址、端口、用户与可选私钥（`file_pull` / `tunnel` / `ssh_relay_upload` 默认源） |
 | `serial_rx_max_mb` / `serial_default_baud` | 1 / 115200 | 串口接收缓冲上限、默认波特率 |
-| `tftp_backend` / `tftp_port` | `"tftpd32"` / `69` | TFTP 后端开关（`"builtin"` 纯 Python 内置 / `"tftpd32"` 外置）与监听端口 |
+| `tftp_backend` / `tftp_port` | `"builtin"` / `69` | TFTP 后端开关（默认 `"builtin"` 纯 Python 内置 / `"tftpd32"` 外置）与监听端口 |
 | `poe_enabled` / `poe_host` / `poe_user` / `poe_password` / `poe_ports` | `false` / `""` / `"root"` / `""` / `[]` | TP-LINK PoE 交换机开关、登录配置（明文由服务端 `securityEncode` 混淆）及 `1-4` 口↔串口/IP 映射 |
 | `tunnel_forwards` | `[]` | 反向隧道转发表 `[{"local_port", "target_host", "target_port"}]` |
 | `reconnect_interval_s` | 15 | 隧道看门狗检测间隔（秒） |

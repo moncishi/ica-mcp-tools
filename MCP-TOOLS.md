@@ -451,12 +451,12 @@ sc_board 是通过插件系统动态加载的扩展工具集（位于 `extension
 
 ### tftp_control
 
-启动 / 停止 / 查询 TFTP 服务（双轨切换：`config.tftp_backend = "builtin"` 使用纯 Python 内置 TFTP，默认 `"tftpd32"` 使用外置 `tftpd32.exe`；监听端口由 `config.tftp_port` 指定，默认 `69`）。刷机时给板卡提供固件下载源。
+启动 / 停止 / 查询 TFTP 服务（双轨切换：默认 `config.tftp_backend = "builtin"` 使用纯 Python 内置 TFTP，零外部依赖；可选 `"tftpd32"` 使用外置 `tftpd32.exe`；监听端口由 `config.tftp_port` 指定，默认 `69`）。刷机时给板卡提供固件下载源。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `action` | str | 必填 | `start` / `stop` / `status` |
-| `directory` | str | `""` | TFTP 根目录（仅 start 有效）；限 staging_dir 内；空 = 使用配置的 `tftpd32_dir`/staging_dir |
+| `directory` | str | `""` | TFTP 根目录（仅 start 有效）；限 `staging_dir` 内；空 = 使用配置的 `staging_dir` |
 
 **返回**：`{"running": bool, "backend": "builtin" | "tftpd32", "port": int, "tftp_dir": str, "port_69_bound": bool | null, "owned_by_server": bool, "local_ips": [...]}`（`local_ips` 于 `start` 时返回）。
 
@@ -487,7 +487,7 @@ start 前提：配置中 `tunnel_forwards` 非空（定义端口转发规则）�
 
 ### file_get
 
-读取 staging_dir 内的文件内容，以 base64 返回（支持偏移续读与尾部日志抓取）。
+读取 `staging_dir` 内的文件内容，以 base64 返回（适合二进制/固件传输与偏移续读；读 UTF-8 文本日志或代码优先使用 `host_read_file`）。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
