@@ -61,26 +61,69 @@ PROBE_CLIENT_ID = "_gui_probe"
 # plugin_scan_path 不在表单：内部实现细节（相对 dependency 解析），
 # build_config 保存时会保留 config 文件里的原值。
 FORM_FIELDS: tuple[tuple[str, str], ...] = (
-    ("port", "端口"),
-    ("token", "鉴权 token (空=不鉴权)"),
-    ("staging_dir", "文件交换目录 (staging_dir)"),
-    ("readonly_allowed_dirs", "只读白名单目录 (逗号分隔，默认含 staging_dir)"),
-    ("tftp_backend", "TFTP 后端 (builtin/tftpd32)"),
+    ("port", "服务端口"),
+    ("token", "本地鉴权 Token"),
+    ("staging_dir", "文件交换目录"),
+    ("readonly_allowed_dirs", "只读白名单目录"),
+    ("tftp_backend", "TFTP 后端"),
     ("tftpd32_dir", "tftpd32 目录"),
     ("server_host", "构建服务器"),
     ("server_user", "服务器用户"),
     ("serial_rx_max_mb", "串口缓冲 MB"),
     ("serial_default_baud", "默认波特率"),
-    ("reconnect_interval_s", "隧道重连间隔(s)"),
-    ("poe_enabled", "PoE 上下电 (启用/禁用)"),
+    ("reconnect_interval_s", "隧道重连间隔 (s)"),
+    ("poe_enabled", "PoE 开关"),
     ("poe_host", "PoE 交换机地址"),
     ("poe_user", "PoE 用户名"),
     ("poe_password", "PoE 密码"),
-    ("relay_enabled", "公网桥接 (relay_enabled)"),
-    ("relay_worker_url", "Worker 地址 WORKER_WS_URL (wss://…/device/connect)"),
-    ("relay_token", "设备 Token DEVICE_TOKEN (来自 /admin)"),
-    ("relay_name", "设备 ID deviceId (relay_name，留空=default)"),
+    ("relay_enabled", "公网桥接"),
+    ("relay_worker_url", "Worker 地址"),
+    ("relay_token", "设备 Token"),
+    ("relay_name", "设备 ID"),
 )
+
+# 输入框淡色占位提示文本（Placeholder）；仅用于展示提示，绝不写入配置文件
+FIELD_PLACEHOLDERS: dict[str, str] = {
+    "port": "默认 3456",
+    "token": "留空则局域网直连不鉴权",
+    "staging_dir": r"例如 D:\ica-mcp",
+    "readonly_allowed_dirs": "逗号分隔，留空默认仅含文件交换目录",
+    "tftpd32_dir": r"例如 D:\004.software\tftpd客户服务端",
+    "server_host": "构建机 IP 或域名",
+    "server_user": "SSH 登录用户名",
+    "serial_rx_max_mb": "默认 1",
+    "serial_default_baud": "默认 115200",
+    "reconnect_interval_s": "默认 15",
+    "poe_host": "例如 192.168.1.100",
+    "poe_user": "默认 root",
+    "poe_password": "交换机登录密码",
+    "relay_worker_url": "wss://<worker域名>/device/connect",
+    "relay_token": "来自 Worker /admin 后台的设备 Token",
+    "relay_name": "留空默认 default（仅字母/数字/_/-）",
+}
+
+# 悬停在左侧标签上时显示对应的 JSON 配置键与说明
+FIELD_TOOLTIPS: dict[str, str] = {
+    "port": "配置键: port — 本地 FastMCP HTTP 监听端口",
+    "token": "配置键: token — 局域网直连 X-MCP-Token（留空=不鉴权）",
+    "staging_dir": "配置键: staging_dir — 固件/日志暂存与 TFTP 根目录（兼容旧键 work_dir）",
+    "readonly_allowed_dirs": "配置键: readonly_allowed_dirs — 宿主机只读工具额外允许的根目录，逗号分隔",
+    "tftp_backend": "配置键: tftp_backend — builtin（内置纯 Python）或 tftpd32",
+    "tftpd32_dir": "配置键: tftpd32_dir — tftpd32.exe 所在目录（仅 tftp_backend=tftpd32 时使用）",
+    "server_host": "配置键: server_host — file_pull / tunnel / ssh_relay_upload 默认构建机地址",
+    "server_user": "配置键: server_user — 构建机 SSH 登录用户名",
+    "serial_rx_max_mb": "配置键: serial_rx_max_mb — 单串口会话内存接收缓冲上限（MB）",
+    "serial_default_baud": "配置键: serial_default_baud — 串口默认波特率",
+    "reconnect_interval_s": "配置键: reconnect_interval_s — SSH 反向隧道断线重连间隔（秒）",
+    "poe_enabled": "配置键: poe_enabled — 是否启用 TP-LINK PoE 交换机 1-4 口电源控制",
+    "poe_host": "配置键: poe_host — PoE 交换机管理 IP 地址",
+    "poe_user": "配置键: poe_user — PoE 交换机管理用户名",
+    "poe_password": "配置键: poe_password — PoE 交换机管理密码",
+    "relay_enabled": "配置键: relay_enabled — 启动服务时是否自动连接公网 Worker 桥接",
+    "relay_worker_url": "配置键: relay_worker_url（别名 worker_ws_url）— Cloudflare Worker WebSocket 接入地址",
+    "relay_token": "配置键: relay_token（别名 device_token）— 来自 Worker /admin 的设备接入凭据",
+    "relay_name": "配置键: relay_name（别名 device_id）— 本机唯一标识，决定 /d/<deviceId>/mcp 与 Ica-mcp-<deviceId>",
+}
 
 # 设置分页按功能域分组展示，控制台不再堆砌表单项
 SETTINGS_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -95,7 +138,6 @@ SETTINGS_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "serial_rx_max_mb",
             "server_host",
             "server_user",
-            "reconnect_interval_s",
         ),
     ),
     (
@@ -104,7 +146,13 @@ SETTINGS_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "公网桥接 (dc-cloudflare-server) 与反向隧道",
-        ("relay_enabled", "relay_worker_url", "relay_token", "relay_name"),
+        (
+            "relay_enabled",
+            "relay_worker_url",
+            "relay_token",
+            "relay_name",
+            "reconnect_interval_s",
+        ),
     ),
 )
 
@@ -551,11 +599,11 @@ def build_connection_guide(cfg: dict[str, Any] | None = None) -> str:
         f"  局域网直连 URL      : {info['lan_mcp_url']}  (本机: {info['local_mcp_url']})",
         "",
         "【二、公网链接推导规则】",
-        "  1. 取「设置 → Worker 地址 WORKER_WS_URL」(如 wss://dc.monci.top/device/connect)，",
+        "  1. 取「设置 → Worker 地址」(配置键 relay_worker_url，如 wss://dc.monci.top/device/connect)，",
         "     将 wss:// 换成 https:// 并去掉路径，得到根域名 <origin>。",
-        "  2. 「设备 ID deviceId」(配置键 relay_name) 留空或填 default 时：",
+        "  2. 「设备 ID」(配置键 relay_name) 留空或填 default 时：",
         f"     MCP URL = {origin}/mcp",
-        "  3. 「设备 ID deviceId」填写了具体设备名 (如 a003721，仅允许字母/数字/_/-) 时：",
+        "  3. 「设备 ID」填写了具体设备名 (如 a003721，仅允许字母/数字/_/-) 时：",
         f"     MCP URL = {origin}/d/<本机身份名>/mcp",
         "  4. 健康检查固定为：<origin>/health?deviceId=<本机身份名>",
         "  5. 设备管理后台固定为：<origin>/admin（可在网页中新增/重置/删除 relay_token）",
@@ -581,6 +629,123 @@ def build_connection_guide(cfg: dict[str, Any] | None = None) -> str:
         "  • 完整工具参数说明见项目根目录 MCP-TOOLS.md 与 usage.md。",
     ]
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------- #
+#  GUI widgets helpers
+# ---------------------------------------------------------------------- #
+
+class _PlaceholderField:
+    """Wrap a ttk.Entry + StringVar with muted gray placeholder text.
+
+    Exposes ``get()`` / ``set(value)`` like ``tk.StringVar`` so callers never
+    accidentally read or persist the placeholder string as a real config value.
+    """
+
+    NORMAL_FG = "#0f172a"
+    PLACEHOLDER_FG = "#94a3b8"
+
+    def __init__(
+        self,
+        entry: Any,
+        var: Any,
+        placeholder: str,
+    ) -> None:
+        self.entry = entry
+        self.var = var
+        self.placeholder = placeholder
+        self._showing_placeholder = False
+        self._apply_placeholder()
+        entry.bind("<FocusIn>", self._on_focus_in, add="+")
+        entry.bind("<FocusOut>", self._on_focus_out, add="+")
+
+    def _set_style(self, is_placeholder: bool) -> None:
+        try:
+            self.entry.configure(
+                style="Placeholder.TEntry" if is_placeholder else "TEntry",
+                foreground=self.PLACEHOLDER_FG if is_placeholder else self.NORMAL_FG,
+            )
+        except Exception:  # noqa: BLE001 - mock/headless widget
+            pass
+
+    def _apply_placeholder(self) -> None:
+        if not self.placeholder:
+            self._showing_placeholder = False
+            self._set_style(False)
+            return
+        self._showing_placeholder = True
+        self.var.set(self.placeholder)
+        self._set_style(True)
+
+    def _on_focus_in(self, _event=None) -> None:
+        if self._showing_placeholder:
+            self._showing_placeholder = False
+            self.var.set("")
+            self._set_style(False)
+
+    def _on_focus_out(self, _event=None) -> None:
+        if not self.var.get():
+            self._apply_placeholder()
+
+    def get(self) -> str:
+        if self._showing_placeholder:
+            return ""
+        return self.var.get()
+
+    def set(self, value: str) -> None:
+        text = "" if value is None else str(value)
+        if text:
+            self._showing_placeholder = False
+            self.var.set(text)
+            self._set_style(False)
+        else:
+            self._apply_placeholder()
+
+
+def _attach_tooltip(widget: tk.Widget, text: str) -> None:
+    """Attach a lightweight hover tooltip to a Tk/ttk widget."""
+    if not text:
+        return
+    tip_win: list[tk.Toplevel | None] = [None]
+
+    def _show(_event=None) -> None:
+        if tip_win[0] is not None:
+            return
+        try:
+            x = widget.winfo_rootx() + 12
+            y = widget.winfo_rooty() + widget.winfo_height() + 4
+            win = tk.Toplevel(widget)
+            win.wm_overrideredirect(True)
+            win.wm_geometry(f"+{x}+{y}")
+            lbl = tk.Label(
+                win,
+                text=text,
+                justify="left",
+                background="#f8fafc",
+                foreground="#334155",
+                relief="solid",
+                borderwidth=1,
+                padx=8,
+                pady=4,
+                font=("", 9),
+            )
+            lbl.pack()
+            tip_win[0] = win
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _hide(_event=None) -> None:
+        win = tip_win[0]
+        tip_win[0] = None
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+
+    widget.bind("<Enter>", _show, add="+")
+    widget.bind("<Leave>", _hide, add="+")
+    widget.bind("<Destroy>", _hide, add="+")
 
 
 # ---------------------------------------------------------------------- #
@@ -663,6 +828,7 @@ class ControlPanel:
             style.configure("TLabelframe", padding=(10, 6))
             style.configure("TLabelframe.Label", font=("", 9, "bold"))
             style.configure("StatusVal.TLabel", font=("", 9, "bold"))
+            style.configure("Placeholder.TEntry", foreground=_PlaceholderField.PLACEHOLDER_FG)
         except Exception:  # noqa: BLE001 - headless/mocked ttk
             pass
 
@@ -965,12 +1131,14 @@ class ControlPanel:
                 caption = _FIELD_CAPTION[key]
                 row = idx // 2
                 col_base = (idx % 2) * 2
-                ttk.Label(card, text=caption).grid(
+                lbl = ttk.Label(card, text=caption)
+                lbl.grid(
                     row=row, column=col_base, sticky="e", padx=(8, 6), pady=4
                 )
+                _attach_tooltip(lbl, FIELD_TOOLTIPS.get(key, ""))
                 var = tk.StringVar()
-                self.entries[key] = var
                 if key in BOOL_FIELDS:
+                    self.entries[key] = var
                     widget: tk.Widget = ttk.Combobox(
                         card,
                         textvariable=var,
@@ -979,6 +1147,7 @@ class ControlPanel:
                         width=32,
                     )
                 elif key in CHOICE_FIELDS:
+                    self.entries[key] = var
                     widget = ttk.Combobox(
                         card,
                         textvariable=var,
@@ -988,6 +1157,12 @@ class ControlPanel:
                     )
                 else:
                     widget = ttk.Entry(card, textvariable=var, width=34)
+                    placeholder = FIELD_PLACEHOLDERS.get(key, "")
+                    self.entries[key] = (
+                        _PlaceholderField(widget, var, placeholder)
+                        if placeholder
+                        else var
+                    )
                 widget.grid(
                     row=row, column=col_base + 1, sticky="we", padx=(0, 12), pady=4
                 )
@@ -998,8 +1173,13 @@ class ControlPanel:
             if "poe_enabled" in keys:
                 self._build_poe_map_grid(card, extra_row, port_choices)
             elif "relay_enabled" in keys:
-                ttk.Label(card, text="隧道转发表 (JSON)").grid(
+                tunnel_lbl = ttk.Label(card, text="隧道转发表")
+                tunnel_lbl.grid(
                     row=extra_row, column=0, sticky="ne", padx=(8, 6), pady=4
+                )
+                _attach_tooltip(
+                    tunnel_lbl,
+                    '配置键: tunnel_forwards — JSON 数组，如 [{"local_port": 10022, "target_host": "192.168.1.5", "target_port": 22}]',
                 )
                 self.tunnel_text = tk.Text(
                     card, height=4, width=44, font=("Consolas", 9)
@@ -1053,10 +1233,12 @@ class ControlPanel:
             self._poe_serial_combos.append(combo)
             ttk.Label(cell, text="IP:").pack(side="left", padx=(0, 4))
             ip_var = tk.StringVar()
-            ttk.Entry(cell, textvariable=ip_var, width=18).pack(
-                side="left", fill="x", expand=True
+            ip_entry = ttk.Entry(cell, textvariable=ip_var, width=18)
+            ip_entry.pack(side="left", fill="x", expand=True)
+            self.poe_port_vars[port_no] = (
+                s_var,
+                _PlaceholderField(ip_entry, ip_var, "例如 192.168.1.10"),
             )
-            self.poe_port_vars[port_no] = (s_var, ip_var)
         for col in (0, 1):
             poe_grid.columnconfigure(col, weight=1)
 

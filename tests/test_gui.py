@@ -433,3 +433,80 @@ def test_gui_migrates_legacy_work_dir(tmp_path):
     )
     assert built["staging_dir"] == r"D:\new-staging"
     assert "work_dir" not in built
+
+
+def test_placeholder_field_hides_hint_from_get_and_toggles_on_focus():
+    class _FakeVar:
+        def __init__(self):
+            self.value = ""
+        def get(self):
+            return self.value
+        def set(self, v):
+            self.value = v
+
+    class _FakeEntry:
+        def __init__(self):
+            self.bindings = {}
+            self.last_cfg = {}
+        def bind(self, event, cb, add=None):
+            self.bindings[event] = cb
+        def configure(self, **kwargs):
+            self.last_cfg.update(kwargs)
+
+    var = _FakeVar()
+    entry = _FakeEntry()
+    field = gui._PlaceholderField(entry, var, "wss://<worker>/device/connect")
+
+    # Initial state: displays placeholder in widget, but get() returns ""
+    assert var.get() == "wss://<worker>/device/connect"
+    assert field.get() == ""
+    assert entry.last_cfg["foreground"] == gui._PlaceholderField.PLACEHOLDER_FG
+
+    # FocusIn clears placeholder for user typing
+    entry.bindings["<FocusIn>"](None)
+    assert var.get() == ""
+    assert field.get() == ""
+    assert entry.last_cfg["foreground"] == gui._PlaceholderField.NORMAL_FG
+
+    # FocusOut when empty restores placeholder
+    entry.bindings["<FocusOut>"](None)
+    assert var.get() == "wss://<worker>/device/connect"
+    assert field.get() == ""
+
+    # Setting a real value disables placeholder
+    field.set("wss://dc.example.com/device/connect")
+    assert var.get() == "wss://dc.example.com/device/connect"
+    assert field.get() == "wss://dc.example.com/device/connect"
+    assert entry.last_cfg["foreground"] == gui._PlaceholderField.NORMAL_FG
+
+    # Clearing via set("") restores placeholder
+    field.set("")
+    assert var.get() == "wss://<worker>/device/connect"
+    assert field.get() == ""
+
+
+def test_field_placeholders_tooltips_and_clean_dropdown_labels():
+    form_keys = {k for k, _ in gui.FORM_FIELDS}
+    dropdown_keys = set(gui.BOOL_FIELDS) | set(gui.CHOICE_FIELDS)
+    input_keys = form_keys - dropdown_keys
+
+    # Every input field has a placeholder, no dropdown has a placeholder
+    assert set(gui.FIELD_PLACEHOLDERS) == input_keys
+    assert set(gui.FIELD_TOOLTIPS) == form_keys
+
+    # Dropdown labels stay concise without parenthetical descriptors
+    for key, label in gui.FORM_FIELDS:
+        if key in dropdown_keys:
+            assert "(" not in label and "（" not in label, f"{key}: {label}"
+
+
+def test_build_config_parses_readonly_allowed_dirs_and_tunnel_grouping():
+    data = gui.build_config(
+        {"readonly_allowed_dirs": r"D:\projA, D:\projB; E:\logs"},
+        "[]",
+    )
+    assert data["readonly_allowed_dirs"] == [r"D:\projA", r"D:\projB", r"E:\logs"]
+
+    tunnel_groups = [keys for _, keys in gui.SETTINGS_GROUPS if "relay_enabled" in keys]
+    assert len(tunnel_groups) == 1
+    assert "reconnect_interval_s" in tunnel_groups[0]
