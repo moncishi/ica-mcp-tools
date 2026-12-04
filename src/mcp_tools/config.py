@@ -22,8 +22,9 @@ class AppConfig:
     port: int = 3456
     plugin_scan_path: str = "./extensions/"
     token: str = ""  # 空 = 不鉴权（仅调试用）
+    project_dir: str = ""  # 项目文件夹（可选）：宿主机只读工具默认根目录，自动加入只读白名单
     staging_dir: str = r"D:\ica-mcp"  # 唯一文件交换/暂存目录：固件 + 日志，TFTP 默认服务它
-    readonly_allowed_dirs: list[str] = field(default_factory=list)  # 只读宿主机工具额外允许的根目录（默认始终含 staging_dir）
+    readonly_allowed_dirs: list[str] = field(default_factory=list)  # 只读宿主机工具额外允许的根目录（默认始终含 project_dir 与 staging_dir）
     tftp_backend: str = "builtin"  # TFTP 后端: "builtin" (内置纯Python，默认) | "tftpd32"
     tftp_port: int = 69  # builtin TFTP 监听端口 (默认 UDP/69; 0=系统随机端口)
     tftpd32_dir: str = r"D:\ica-mcp\tftpd32"  # 随安装包自动指向 {app}\tftpd32（留空自动查找内置目录）

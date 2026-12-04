@@ -2,6 +2,7 @@
   "port": 3456,
   "plugin_scan_path": "./extensions/",
   "token": "",
+  "project_dir": "",
   "staging_dir": "D:\\ica-mcp\\files",
   "readonly_allowed_dirs": [],
   "tftp_backend": "builtin",

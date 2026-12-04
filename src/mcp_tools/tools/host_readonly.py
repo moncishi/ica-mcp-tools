@@ -41,8 +41,17 @@ MAX_HASH_FILE_BYTES = 512 * 1024 * 1024   # 512 MB cap for on-demand hashing
 
 
 def _allowed_roots(cfg: AppConfig) -> list[Path]:
-    """Return deduplicated resolved root directories allowed for read-only access."""
-    raw_dirs: list[str] = [cfg.staging_dir]
+    """Return deduplicated resolved root directories allowed for read-only access.
+
+    Order defines the default base directory for empty / relative paths:
+    ``project_dir`` (when configured) takes precedence over ``staging_dir``,
+    followed by any extra ``readonly_allowed_dirs``.
+    """
+    raw_dirs: list[str] = []
+    project_dir = str(getattr(cfg, "project_dir", "") or "").strip()
+    if project_dir:
+        raw_dirs.append(project_dir)
+    raw_dirs.append(cfg.staging_dir)
     for item in getattr(cfg, "readonly_allowed_dirs", None) or ():
         s = str(item).strip()
         if s:
@@ -73,8 +82,8 @@ def _is_under_root(candidate: Path, root: Path) -> bool:
 def resolve_readonly_path(raw_path: str, cfg: AppConfig) -> Path:
     """Resolve *raw_path* and verify it falls inside allowed read-only roots.
 
-    Empty *raw_path* maps to ``staging_dir``.  Relative paths are resolved
-    against ``staging_dir``.  Raises ``ValueError`` when outside allowed roots.
+    Empty *raw_path* maps to ``project_dir`` when configured (else ``staging_dir``).
+    Relative paths are resolved against that default root.  Raises ``ValueError`` when outside allowed roots.
     """
     roots = _allowed_roots(cfg)
     base = roots[0]

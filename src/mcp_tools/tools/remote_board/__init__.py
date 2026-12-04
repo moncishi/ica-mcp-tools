@@ -173,6 +173,7 @@ def register(mcp: FastMCP) -> None:
             "serial_ports": ports,
             "connections": active_cids,
             "network": network,
+            "project_dir": getattr(cfg, "project_dir", ""),
             "staging_dir": cfg.staging_dir,
             "poe": poe_info,
         }

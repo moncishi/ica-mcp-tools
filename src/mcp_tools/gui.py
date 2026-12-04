@@ -28,7 +28,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from mcp_tools.config import AppConfig, format_server_name
 
@@ -54,6 +54,12 @@ CHOICE_FIELDS: dict[str, tuple[str, ...]] = {
     "tftp_backend": ("builtin", "tftpd32"),
 }
 
+# 单目录选择字段：输入框右侧附带原生系统「选择…」目录对话框按钮
+DIR_PICKER_FIELDS = frozenset({"project_dir", "staging_dir", "tftpd32_dir"})
+
+# 多目录追加字段：输入框右侧附带「添加…」目录对话框按钮（自动去重追加）
+DIR_APPEND_FIELDS = frozenset({"readonly_allowed_dirs"})
+
 # GUI 内部只读状态探测的身份头（避免每 2 秒轮询刷屏 stdout 与 Agent 审计）
 PROBE_CLIENT_ID = "_gui_probe"
 
@@ -63,6 +69,7 @@ PROBE_CLIENT_ID = "_gui_probe"
 FORM_FIELDS: tuple[tuple[str, str], ...] = (
     ("port", "服务端口"),
     ("token", "本地鉴权 Token"),
+    ("project_dir", "项目文件夹"),
     ("staging_dir", "文件交换目录"),
     ("readonly_allowed_dirs", "只读白名单目录"),
     ("tftp_backend", "TFTP 后端"),
@@ -86,8 +93,9 @@ FORM_FIELDS: tuple[tuple[str, str], ...] = (
 FIELD_PLACEHOLDERS: dict[str, str] = {
     "port": "默认 3456",
     "token": "留空则局域网直连不鉴权",
+    "project_dir": "点击右侧选择按钮设定项目目录（host 只读工具默认目录）",
     "staging_dir": r"随安装包默认 D:\ica-mcp\files",
-    "readonly_allowed_dirs": "逗号分隔，留空默认仅含文件交换目录",
+    "readonly_allowed_dirs": "逗号分隔，默认已含项目文件夹与文件交换目录",
     "tftpd32_dir": r"随安装包默认 D:\ica-mcp\tftpd32（留空自动查找内置目录）",
     "server_host": "构建机 IP 或域名",
     "server_user": "SSH 登录用户名",
@@ -106,6 +114,7 @@ FIELD_PLACEHOLDERS: dict[str, str] = {
 FIELD_TOOLTIPS: dict[str, str] = {
     "port": "配置键: port — 本地 FastMCP HTTP 监听端口",
     "token": "配置键: token — 局域网直连 X-MCP-Token（留空=不鉴权）",
+    "project_dir": "配置键: project_dir — 宿主机只读工具默认读取的项目根目录（自动加入只读白名单）",
     "staging_dir": "配置键: staging_dir — 固件/日志暂存与 TFTP 根目录（兼容旧键 work_dir）",
     "readonly_allowed_dirs": "配置键: readonly_allowed_dirs — 宿主机只读工具额外允许的根目录，逗号分隔",
     "tftp_backend": "配置键: tftp_backend — builtin（内置纯 Python）或 tftpd32",
@@ -129,7 +138,7 @@ FIELD_TOOLTIPS: dict[str, str] = {
 SETTINGS_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "基础服务与 TFTP",
-        ("port", "token", "staging_dir", "readonly_allowed_dirs", "tftp_backend", "tftpd32_dir"),
+        ("port", "token", "project_dir", "staging_dir", "readonly_allowed_dirs", "tftp_backend", "tftpd32_dir"),
     ),
     (
         "串口与构建服务器",
@@ -157,6 +166,18 @@ SETTINGS_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 _FIELD_CAPTION: dict[str, str] = dict(FORM_FIELDS)
+
+
+def append_dir_to_list_text(existing: str, new_dir: str) -> str:
+    """Append *new_dir* to a comma-separated directory string without duplicates."""
+    cleaned_new = os.path.normpath(new_dir.strip()) if new_dir and new_dir.strip() else ""
+    items = [p.strip() for p in re.split(r"[,;\n]+", existing or "") if p.strip()]
+    if not cleaned_new:
+        return ", ".join(items)
+    norm_existing = {os.path.normcase(os.path.normpath(p)) for p in items}
+    if os.path.normcase(cleaned_new) not in norm_existing:
+        items.append(cleaned_new)
+    return ", ".join(items)
 
 
 def status_foreground(key: str, value: str) -> str:
@@ -1161,6 +1182,28 @@ class ControlPanel:
                         state="readonly",
                         width=32,
                     )
+                elif key in DIR_PICKER_FIELDS or key in DIR_APPEND_FIELDS:
+                    wrap = ttk.Frame(card)
+                    entry = ttk.Entry(wrap, textvariable=var, width=26)
+                    entry.pack(side="left", fill="x", expand=True)
+                    placeholder = FIELD_PLACEHOLDERS.get(key, "")
+                    field_ref: Any = (
+                        _PlaceholderField(entry, var, placeholder)
+                        if placeholder
+                        else var
+                    )
+                    self.entries[key] = field_ref
+                    is_append = key in DIR_APPEND_FIELDS
+                    btn_text = "添加…" if is_append else "选择…"
+                    ttk.Button(
+                        wrap,
+                        text=btn_text,
+                        width=6,
+                        command=lambda k=key, cap=caption, f=field_ref, app=is_append: self._pick_directory(
+                            k, cap, f, append=app
+                        ),
+                    ).pack(side="left", padx=(4, 0))
+                    widget = wrap
                 else:
                     widget = ttk.Entry(card, textvariable=var, width=34)
                     placeholder = FIELD_PLACEHOLDERS.get(key, "")
@@ -1198,6 +1241,29 @@ class ControlPanel:
                     padx=(0, 12),
                     pady=(4, 6),
                 )
+
+    def _pick_directory(
+        self, key: str, caption: str, field_ref: Any, *, append: bool = False
+    ) -> None:
+        """Open native OS folder picker dialog and populate *field_ref*."""
+        current = field_ref.get().strip()
+        initial = ""
+        if current:
+            first = re.split(r"[,;\n]+", current)[0].strip() if append else current
+            if first and os.path.isdir(first):
+                initial = first
+        chosen = filedialog.askdirectory(
+            parent=self.root,
+            title=f"选择{caption}",
+            initialdir=initial or None,
+        )
+        if not chosen:
+            return
+        normalized = os.path.normpath(chosen)
+        if append:
+            field_ref.set(append_dir_to_list_text(current, normalized))
+        else:
+            field_ref.set(normalized)
 
     def _build_poe_map_grid(
         self, parent: ttk.LabelFrame, grid_row: int, port_choices: list[str]

@@ -528,3 +528,20 @@ def test_gui_load_config_data_normalizes_worker_aliases(tmp_path):
     assert raw["relay_worker_url"] == "wss://dc.example.com/device/connect"
     assert raw["relay_token"] == "tok-abc"
     assert raw["relay_name"] == "lab01"
+
+
+def test_append_dir_to_list_text_and_project_dir_picker():
+    assert "project_dir" in gui.DIR_PICKER_FIELDS
+    assert "staging_dir" in gui.DIR_PICKER_FIELDS
+    assert "readonly_allowed_dirs" in gui.DIR_APPEND_FIELDS
+
+    out = gui.append_dir_to_list_text("", "/tmp/proj_a")
+    assert out == "/tmp/proj_a"
+    out = gui.append_dir_to_list_text(out, "/tmp/proj_b")
+    assert out == "/tmp/proj_a, /tmp/proj_b"
+    # Duplicate ignored
+    out = gui.append_dir_to_list_text(out, "/tmp/proj_a")
+    assert out == "/tmp/proj_a, /tmp/proj_b"
+
+    built = gui.build_config({"project_dir": "/tmp/proj_a", "port": "3456"}, "[]")
+    assert built["project_dir"] == "/tmp/proj_a"

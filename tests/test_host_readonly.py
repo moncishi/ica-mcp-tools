@@ -147,3 +147,27 @@ def test_list_processes_filters_by_name(monkeypatch):
     assert res["count"] == 1
     assert res["processes"][0]["pid"] == 100
     assert res["processes"][0]["name"] == "tftpd32.exe"
+
+
+def test_project_dir_becomes_default_readonly_root(tmp_path):
+    staging = tmp_path / "staging"
+    project = tmp_path / "my_project"
+    staging.mkdir()
+    project.mkdir()
+    (project / "main.py").write_text("print('hello')\n", encoding="utf-8")
+    (staging / "fw.bin").write_bytes(b"\x00\x01\x02")
+
+    cfg = AppConfig(project_dir=str(project), staging_dir=str(staging))
+
+    # Empty and relative paths resolve inside project_dir
+    assert resolve_readonly_path("", cfg) == project.resolve()
+    assert resolve_readonly_path("main.py", cfg) == (project / "main.py").resolve()
+    listed = list_directory_sync(cfg)
+    assert [e["name"] for e in listed["entries"]] == ["main.py"]
+
+    # staging_dir remains accessible via absolute path
+    assert resolve_readonly_path(str(staging / "fw.bin"), cfg) == (staging / "fw.bin").resolve()
+
+    # Empty project_dir falls back to staging_dir
+    fallback_cfg = AppConfig(project_dir="", staging_dir=str(staging))
+    assert resolve_readonly_path("", fallback_cfg) == staging.resolve()
